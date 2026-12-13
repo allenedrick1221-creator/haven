@@ -2,8 +2,8 @@
 // Keep this isolated from other projects (CDIRMS / MotoGearHub).
 // Fill in your dedicated HAVEN Supabase project URL and anon/publishable key when ready.
 window.HAVEN_SUPABASE_CONFIG = {
-  url: "",
-  anonKey: "",
+  url: "https://xnswhokzgqwsabjleiaa.supabase.co",
+  anonKey: "sb_publishable_wdVj0jZEEaSqnp9oJWK-Yg_aFKLgpoC",
 };
 
 window.getHavenSupabaseClient = function () {
