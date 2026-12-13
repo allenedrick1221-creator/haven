@@ -1,13 +1,99 @@
 // Standalone native DOM rendering and state management; no external JS libraries.
 const root=document.getElementById('root'), fragment=Symbol('fragment');
-let frames=new Map(), active=null, pending=false, route='login', user='Demo User';
+let frames=new Map(), active=null, pending=false, route='login', user='Demo User', currentUser=null, rbacNotice='';
+
+const DEFAULT_PROPERTIES=[
+  {id:1,title:"The Meridian Penthouse",address:"88 Skyline Blvd, Unit PH4, Bonifacio Global City, Taguig",price:"₱272,600,000",priceRaw:272600000,beds:4,baths:4,sqft:3800,type:"Penthouse",status:"Available",img:"https://images.unsplash.com/photo-1628744876497-eb30460be9f6?w=800&h=550&fit=crop&auto=format",agent:"Victoria Ashworth",description:"A breathtaking full-floor penthouse crowning BGC's most coveted address. Featuring 12-ft ceilings, wraparound terraces with panoramic city views, and a chef's kitchen finished in Calacatta marble. Smart-home integration throughout.",amenities:["Rooftop Pool","Concierge 24/7","Private Elevator","Wine Cellar","Gym","Valet Parking"],yearBuilt:2022,parking:2},
+  {id:2,title:"Westbrook Garden Villa",address:"14 Elmwood Lane, Alabang, Muntinlupa",price:"₱179,840,000",priceRaw:179840000,beds:5,baths:5,sqft:5200,type:"Villa",status:"Available",img:"https://images.unsplash.com/photo-1638885930125-85350348d266?w=800&h=550&fit=crop&auto=format",agent:"Marcus Reinholt",description:"Secluded estate on 1.4 acres of manicured grounds. Original Georgian architecture restored with contemporary interiors. Heated pool, pool house, and a wine cave. Walking distance to town center.",amenities:["Heated Pool","Pool House","Wine Cave","Home Theater","Guest Suite","3-Car Garage"],yearBuilt:1998,parking:3},
+  {id:3,title:"Harbor Loft 12B",address:"200 Pier Street, Unit 12B, Pasay City, Metro Manila",price:"₱81,480,000",priceRaw:81480000,beds:2,baths:2,sqft:1680,type:"Apartment",status:"Reserved",img:"https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=800&h=550&fit=crop&auto=format",agent:"Nadia Osei",description:"Industrial-chic waterfront loft with exposed concrete ceilings, floor-to-ceiling windows, and direct bay views. Open-plan living with a custom kitchen island and heated concrete floors.",amenities:["Waterfront Views","Rooftop Deck","Dog Run","Bike Storage","Doorman","Storage Unit"],yearBuilt:2019,parking:1},
+  {id:4,title:"Clarendon Row House",address:"52 Clarendon Street, San Antonio Village, Makati",price:"₱117,950,000",priceRaw:117950000,beds:4,baths:3,sqft:3100,type:"Townhouse",status:"Available",img:"https://images.unsplash.com/photo-1503174971373-b1f69850bded?w=800&h=550&fit=crop&auto=format",agent:"James Calloway",description:"A pristine Makati townhouse spanning five floors. Reclaimed oak flooring, original crown moldings paired with a seamlessly modern kitchen. Private cobblestone courtyard and rooftop garden.",amenities:["Private Courtyard","Rooftop Garden","Fireplace","Chef's Kitchen","Smart Home","Basement"],yearBuilt:1995,parking:1},
+  {id:5,title:"Azure Sky 32A",address:"1 Marina Drive, Unit 32A, Mall of Asia Complex, Pasay",price:"₱314,580,000",priceRaw:314580000,beds:3,baths:3,sqft:2900,type:"Penthouse",status:"Available",img:"https://images.unsplash.com/photo-1628745277862-bc0b2d68c50c?w=800&h=550&fit=crop&auto=format",agent:"Sofia Mendes",description:"Iconic Manila Bay penthouse with sunset and ocean views from every room. Italian porcelain flooring, Sub-Zero and Wolf appliances, and a private plunge pool on the wraparound terrace.",amenities:["Private Plunge Pool","Bay Views","Spa","Concierge","Private Beach Club","EV Charging"],yearBuilt:2023,parking:2},
+  {id:6,title:"The Langham Residence",address:"400 Ayala Avenue, Unit 18C, Makati City",price:"₱154,490,000",priceRaw:154490000,beds:3,baths:2,sqft:2200,type:"Apartment",status:"Sold",img:"https://images.unsplash.com/photo-1578683010236-d716f9a3f461?w=800&h=550&fit=crop&auto=format",agent:"David Stirling",description:"White-glove pre-selling condominium on Ayala Avenue. Gracious room proportions, herringbone hardwood floors, and a formal dining room. Premium fit-out throughout. Pet-friendly building.",amenities:["Doorman","Live-in Caretaker","Central Laundry","Bike Storage","Rooftop","Cold Storage"],yearBuilt:2020,parking:0}
+];
+
+function loadStore(key, fallback){try{const raw=localStorage.getItem(key);return raw?JSON.parse(raw):fallback}catch{return fallback}}
+function saveStore(key, val){try{localStorage.setItem(key,JSON.stringify(val))}catch{}}
+const HAVEN_STATE={
+  getProperties(){return loadStore('haven_properties_v1', DEFAULT_PROPERTIES)},
+  setProperties(list){saveStore('haven_properties_v1', list)},
+  updatePropertyStatus(id, status){
+    const list=this.getProperties().map(p=>p.id===id?{...p,status}:p);
+    this.setProperties(list);
+    return list;
+  },
+  getInquiries(){return loadStore('haven_inquiries_v1', [])},
+  addInquiry(item){
+    const entry={id:Date.now(),createdAt:new Date().toISOString(),status:'pending',...item};
+    const list=[entry,...this.getInquiries()];
+    saveStore('haven_inquiries_v1', list);
+    if(window.syncHavenRecord)window.syncHavenRecord('inquiries', entry);
+    return entry;
+  },
+  getReservations(){return loadStore('haven_reservations_v1', [])},
+  addReservation(item){
+    const entry={id:Date.now(),createdAt:new Date().toISOString(),status:'confirmed',...item};
+    const list=[entry,...this.getReservations()];
+    saveStore('haven_reservations_v1', list);
+    if(window.syncHavenRecord)window.syncHavenRecord('reservations', entry);
+    return entry;
+  },
+  getTransactions(){return loadStore('haven_transactions_v1', [])},
+  addTransaction(item){
+    const entry={id:Date.now(),createdAt:new Date().toISOString(),...item};
+    const list=[entry,...this.getTransactions()];
+    saveStore('haven_transactions_v1', list);
+    if(window.syncHavenRecord)window.syncHavenRecord('revenues', entry);
+    return entry;
+  },
+  getUsers(){return loadStore('haven_users_v1', [])},
+  saveUser(u){
+    const users=this.getUsers().filter(x=>x.email.toLowerCase()!==u.email.toLowerCase());
+    users.push(u);
+    saveStore('haven_users_v1', users);
+  }
+};
+(function restoreSession(){
+  const s=loadStore('haven_session_v1', null);
+  if(s&&s.name&&s.role){currentUser=s;user=s.name;route=s.role==='agent'?'catalog':'flow'}
+})();
+function isValidEmail(e){return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e||'').trim())}
+
 function useState(initial){const f=active,i=f.index++;if(!(i in f.values))f.values[i]=typeof initial==='function'?initial():initial;return [f.values[i],v=>{f.values[i]=typeof v==='function'?v(f.values[i]):v;schedule()}]}
 function useEffect(fn,deps){const f=active,i=f.index++;if(!(i in f.values)){f.values[i]=true;f.cleanups.push(fn())}}
 function schedule(){if(!pending){pending=true;queueMicrotask(()=>{pending=false;render()})}}
 function element(type,props,...children){return {type,props:props||{},children:children.flat(Infinity)}}
 function build(v,path,svg=false){if(v==null||typeof v==='boolean')return document.createTextNode('');if(typeof v!=='object')return document.createTextNode(String(v));if(v.type===fragment){const n=document.createDocumentFragment();v.children.forEach((c,i)=>n.append(build(c,path+'.'+i,svg)));return n}if(typeof v.type==='function'){const key=path+':'+v.type.name;let f=frames.get(key);if(!f){f={values:[],cleanups:[]};frames.set(key,f)}f.index=0;f.seen=true;const prev=active;active=f;const result=v.type({...v.props,children:v.children.length===1?v.children[0]:v.children});active=prev;return build(result,path+'.c',svg)}svg=svg||v.type==='svg';const n=svg?document.createElementNS('http://www.w3.org/2000/svg',v.type):document.createElement(v.type);n.dataset.domPath=path;for(const [k,val] of Object.entries(v.props)){if(val==null||k==='key'||k==='value'||k==='checked')continue;if(k==='style'){Object.assign(n.style,Object.fromEntries(Object.entries(val).map(([a,b])=>[a,typeof b==='number'&&!['opacity','fontWeight','zIndex','flex','lineHeight','order'].includes(a)&&b!==0?b+'px':b])));continue}if(k.startsWith('on')&&typeof val==='function'){let ev=k.slice(2).toLowerCase();if(ev==='change'&&['input','textarea'].includes(v.type)&&!['checkbox','radio','file'].includes(v.props.type))ev='input';n.addEventListener(ev,val);continue}const attr=({className:'class',htmlFor:'for',strokeWidth:'stroke-width',strokeLinecap:'stroke-linecap',strokeLinejoin:'stroke-linejoin',fillRule:'fill-rule',clipRule:'clip-rule'})[k]||k;if(typeof val==='boolean'){if(val)n.setAttribute(attr,'')}else n.setAttribute(attr,String(val))}v.children.forEach((c,i)=>n.append(build(c,path+'.'+(c?.props?.key??i),svg)));if('value'in v.props)n.value=v.props.value;if('checked'in v.props)n.checked=v.props.checked;return n}
-function navigate(r){route=r;for(const f of frames.values())f.cleanups.forEach(c=>typeof c==='function'&&c());frames.clear();render();window.scrollTo(0,0)}
-function render(){const old=document.activeElement, path=old?.dataset?.domPath;let start,end;try{start=old.selectionStart;end=old.selectionEnd}catch{};for(const f of frames.values())f.seen=false;const logout=()=>navigate('login');const view=route==='login'?element(LoginPage,{onLogin:name=>{user=name;navigate('flow')}}):route==='erd'?element(ERDPage,{onBack:()=>navigate('flow')}):route==='catalog'?element(CatalogPage,{agentName:user,onLogout:logout}):element(CustomerFlow,{agentName:user,onLogout:logout});root.replaceChildren(build(view,'root'));for(const [k,f] of frames)if(!f.seen){f.cleanups.forEach(c=>typeof c==='function'&&c());frames.delete(k)}if(path){const next=[...root.querySelectorAll('[data-dom-path]')].find(n=>n.dataset.domPath===path);if(next){next.focus({preventScroll:true});try{next.setSelectionRange(start,end)}catch{}}}document.getElementById('tools').hidden=route==='login';}
+function navigate(r){
+  if(r==='login'){
+    currentUser=null;saveStore('haven_session_v1',null);
+    const client=window.getHavenSupabaseClient&&window.getHavenSupabaseClient();
+    if(client&&client.auth)client.auth.signOut().catch(()=>{});
+  }else if(!currentUser){
+    r='login';
+  }else if((r==='catalog'||r==='erd')&&currentUser.role!=='agent'){
+    rbacNotice='Agent access required for Agent Catalog and ERD.';
+    r='flow';
+  }else{
+    rbacNotice='';
+  }
+  route=r;
+  for(const f of frames.values())f.cleanups.forEach(c=>typeof c==='function'&&c());
+  frames.clear();render();window.scrollTo(0,0);
+}
+function render(){
+  const old=document.activeElement, path=old?.dataset?.domPath;let start,end;try{start=old.selectionStart;end=old.selectionEnd}catch{};
+  for(const f of frames.values())f.seen=false;
+  const logout=()=>navigate('login');
+  const handleAuth=(authUser)=>{currentUser=authUser;user=authUser.name;saveStore('haven_session_v1',authUser);rbacNotice='';navigate(authUser.role==='agent'?'catalog':'flow')};
+  const view=route==='login'?element(LoginPage,{onLogin:handleAuth}):route==='erd'?element(ERDPage,{onBack:()=>navigate('catalog')}):route==='catalog'?element(CatalogPage,{agentName:user,userRole:currentUser?.role||'agent',onLogout:logout}):element(CustomerFlow,{agentName:user,userRole:currentUser?.role||'customer',rbacNotice,onDismissNotice:()=>{rbacNotice='';render()},onLogout:logout});
+  root.replaceChildren(build(view,'root'));
+  for(const [k,f] of frames)if(!f.seen){f.cleanups.forEach(c=>typeof c==='function'&&c());frames.delete(k)}
+  if(path){const next=[...root.querySelectorAll('[data-dom-path]')].find(n=>n.dataset.domPath===path);if(next){next.focus({preventScroll:true});try{next.setSelectionRange(start,end)}catch{}}}
+  const tools=document.getElementById('tools');
+  tools.hidden=route==='login'||!currentUser;
+  const isAgent=currentUser?.role==='agent';
+  tools.querySelectorAll('[data-route="catalog"],[data-route="erd"]').forEach(btn=>{btn.hidden=!isAgent;});
+}
 
 const LoginPage=(()=>{
 // Catalog property images to cycle through on the left panel
@@ -41,15 +127,20 @@ const HERO_SLIDES = [
         type: "Townhouse",
     },
 ];
-// Social OAuth mock modal
+// Social OAuth modal with role selection & validation
 function SocialAuthModal({ provider, onSuccess, onClose, }) {
     const [stage, setStage] = useState("form");
     const [email, setEmail] = useState(provider === "google" ? "maria.santos@gmail.com" : "juan.delacruz@linkedin.com");
     const [name, setName] = useState(provider === "google" ? "Maria Santos" : "Juan dela Cruz");
+    const [role, setRole] = useState("customer");
+    const [err, setErr] = useState("");
     function handleSignIn(e) {
         e.preventDefault();
+        setErr("");
+        if (!name.trim()) { setErr("Please enter your full name."); return; }
+        if (!isValidEmail(email)) { setErr("Please enter a valid email address."); return; }
         setStage("loading");
-        setTimeout(() => { setStage("done"); setTimeout(() => onSuccess(name, email), 700); }, 1200);
+        setTimeout(() => { setStage("done"); setTimeout(() => onSuccess({ name: name.trim(), email: email.trim(), role }), 600); }, 800);
     }
     const isGoogle = provider === "google";
     const brandColor = isGoogle ? "#4285F4" : "#0A66C2";
@@ -67,8 +158,8 @@ function SocialAuthModal({ provider, onSuccess, onClose, }) {
                     element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } },
                         "Sign in with ",
                         brandName),
-                    element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "Haven Real Estate Agent Portal")),
-                element("button", { onClick: onClose, className: "ml-auto", style: { color: "#5a5248" } },
+                    element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "Haven Real Estate Portal")),
+                element("button", { type: "button", onClick: onClose, className: "ml-auto", "aria-label": "Close modal", style: { color: "#5a5248" } },
                     element("svg", { width: "16", height: "16", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: "2" },
                         element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M6 18L18 6M6 6l12 12" })))),
             element("div", { className: "px-6 py-5" },
@@ -85,7 +176,7 @@ function SocialAuthModal({ provider, onSuccess, onClose, }) {
                     element("p", { className: "text-sm font-semibold", style: { color: "#6fcf97" } }, "Verified!"),
                     element("p", { className: "text-xs mt-1", style: { color: "#7a6e58" } }, "Signing you in\u2026"))),
                 stage === "form" && (element("form", { onSubmit: handleSignIn, className: "flex flex-col gap-3" },
-                    element("p", { className: "text-xs mb-2", style: { color: "#7a6e58" } },
+                    element("p", { className: "text-xs mb-1", style: { color: "#7a6e58" } },
                         "Confirm your ",
                         brandName,
                         " account to continue"),
@@ -97,41 +188,158 @@ function SocialAuthModal({ provider, onSuccess, onClose, }) {
                             brandName,
                             " Email"),
                         element("input", { type: "email", value: email, onChange: (e) => setEmail(e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = brandColor), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+                    element("div", null,
+                        element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Portal Role"),
+                        element("div", { className: "grid grid-cols-2 gap-2" },
+                            [["customer", "Customer"], ["agent", "Agent"]].map(([r, lbl]) => (element("button", { type: "button", key: r, onClick: () => setRole(r), className: "py-2 rounded text-xs font-medium border transition-all", style: { borderColor: role === r ? "#c9a96e" : "#2a2418", background: role === r ? "#2a1f0a" : "#1a1a1a", color: role === r ? "#c9a96e" : "#7a6e58" } }, lbl))))),
+                    err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
                     element("button", { type: "submit", className: "w-full py-2.5 rounded text-sm font-semibold mt-1 transition-all", style: { background: brandColor, color: "#fff" } },
                         "Continue with ",
                         brandName),
-                    element("p", { className: "text-xs text-center", style: { color: "#3a3228" } }, "By continuing you agree to Haven's Terms of Service")))))));
+                    element("p", { className: "text-xs text-center", style: { color: "#5a5248" } }, "By continuing you agree to Haven's Terms of Service")))))));
+}
+function ForgotPasswordModal({ onClose }) {
+    const [email, setEmail] = useState("");
+    const [err, setErr] = useState("");
+    const [sent, setSent] = useState(false);
+    const [loading, setLoading] = useState(false);
+    async function handleReset(e) {
+        e.preventDefault();
+        setErr("");
+        if (!isValidEmail(email)) { setErr("Please enter a valid email address."); return; }
+        setLoading(true);
+        try {
+            const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
+            if (client && client.auth) {
+                await client.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin });
+            }
+        } catch {}
+        setLoading(false);
+        setSent(true);
+    }
+    return (element("div", { className: "fixed inset-0 z-50 flex items-center justify-center p-4", style: { background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)" }, onClick: (e) => e.target === e.currentTarget && onClose() },
+        element("div", { className: "w-full max-w-sm rounded-2xl overflow-hidden border", style: { background: "#111111", borderColor: "#2a2418" } },
+            element("div", { className: "px-6 py-4 border-b flex items-center justify-between", style: { borderColor: "#2a2418" } },
+                element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } }, "Reset Password"),
+                element("button", { type: "button", onClick: onClose, "aria-label": "Close reset modal", style: { color: "#7a6e58" } }, "\u2715")),
+            element("div", { className: "p-6" },
+                sent ? (element("div", { className: "text-center py-4" },
+                    element("p", { className: "text-sm font-semibold mb-1", style: { color: "#6fcf97" } }, "Reset Link Dispatched"),
+                    element("p", { className: "text-xs mb-4", style: { color: "#7a6e58" } }, `If an account exists for ${email}, password reset instructions have been sent.`),
+                    element("button", { type: "button", onClick: onClose, className: "w-full py-2.5 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Back to Sign In"))) : (element("form", { onSubmit: handleReset, className: "flex flex-col gap-3" },
+                    element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "Enter your registered email to receive a password reset link."),
+                    element("input", { type: "email", placeholder: "agent@haven.com.ph", value: email, onChange: (e) => setEmail(e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" } }),
+                    err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
+                    element("button", { type: "submit", disabled: loading, className: "w-full py-2.5 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, loading ? "Sending\u2026" : "Send Reset Link")))))));
+}
+function RegisterModal({ onSuccess, onClose }) {
+    const [fullName, setFullName] = useState("");
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
+    const [role, setRole] = useState("customer");
+    const [err, setErr] = useState("");
+    const [loading, setLoading] = useState(false);
+    async function handleRegister(e) {
+        e.preventDefault();
+        setErr("");
+        if (!fullName.trim()) { setErr("Please enter your full name."); return; }
+        if (!isValidEmail(email)) { setErr("Please enter a valid email address."); return; }
+        if (password.length < 6) { setErr("Password must be at least 6 characters."); return; }
+        setLoading(true);
+        const cleanEmail = email.trim();
+        const cleanName = fullName.trim();
+        try {
+            const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
+            if (client && client.auth) {
+                await client.auth.signUp({ email: cleanEmail, password, options: { data: { full_name: cleanName, role } } });
+            }
+        } catch {}
+        HAVEN_STATE.saveUser({ name: cleanName, email: cleanEmail, password, role });
+        setLoading(false);
+        onSuccess({ name: cleanName, email: cleanEmail, role });
+    }
+    return (element("div", { className: "fixed inset-0 z-50 flex items-center justify-center p-4", style: { background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)" }, onClick: (e) => e.target === e.currentTarget && onClose() },
+        element("div", { className: "w-full max-w-sm rounded-2xl overflow-hidden border", style: { background: "#111111", borderColor: "#2a2418" } },
+            element("div", { className: "px-6 py-4 border-b flex items-center justify-between", style: { borderColor: "#2a2418" } },
+                element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } }, "Create HAVEN Account"),
+                element("button", { type: "button", onClick: onClose, "aria-label": "Close registration modal", style: { color: "#7a6e58" } }, "\u2715")),
+            element("form", { onSubmit: handleRegister, className: "p-6 flex flex-col gap-3" },
+                element("div", null,
+                    element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Full Name"),
+                    element("input", { type: "text", placeholder: "Maria Santos", value: fullName, onChange: (e) => setFullName(e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" } })),
+                element("div", null,
+                    element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Email Address"),
+                    element("input", { type: "email", placeholder: "maria@haven.com.ph", value: email, onChange: (e) => setEmail(e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" } })),
+                element("div", null,
+                    element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Password (min 6 characters)"),
+                    element("input", { type: "password", placeholder: "\u2022\u2022\u2022\u2022\u2022\u2022", value: password, onChange: (e) => setPassword(e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" } })),
+                element("div", null,
+                    element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Account Role"),
+                    element("div", { className: "grid grid-cols-2 gap-2" },
+                        [["customer", "Customer"], ["agent", "Agent / Broker"]].map(([r, lbl]) => (element("button", { type: "button", key: r, onClick: () => setRole(r), className: "py-2 rounded text-xs font-medium border transition-all", style: { borderColor: role === r ? "#c9a96e" : "#2a2418", background: role === r ? "#2a1f0a" : "#1a1a1a", color: role === r ? "#c9a96e" : "#7a6e58" } }, lbl))))),
+                err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
+                element("button", { type: "submit", disabled: loading, className: "w-full py-2.5 rounded text-sm font-semibold mt-1", style: { background: "#c9a96e", color: "#0a0a0a" } }, loading ? "Creating account\u2026" : "Register & Sign In")))));
 }
 function LoginPage({ onLogin }) {
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
+    const [role, setRole] = useState("customer");
     const [showPass, setShowPass] = useState(false);
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(false);
     const [slideIdx, setSlideIdx] = useState(0);
     const [socialModal, setSocialModal] = useState(null);
+    const [showForgot, setShowForgot] = useState(false);
+    const [showRegister, setShowRegister] = useState(false);
     // Auto-advance the background slideshow every 5 s
     useEffect(() => {
         const id = setInterval(() => setSlideIdx((i) => (i + 1) % HERO_SLIDES.length), 5000);
         return () => clearInterval(id);
     }, []);
     const slide = HERO_SLIDES[slideIdx];
-    function handleSubmit(e) {
+    async function handleSubmit(e) {
         e.preventDefault();
         setError("");
-        if (!email || !password) {
+        const cleanEmail = email.trim();
+        if (!cleanEmail || !password) {
             setError("Please enter your email and password.");
             return;
         }
+        if (!isValidEmail(cleanEmail)) {
+            setError("Please enter a valid email address.");
+            return;
+        }
+        if (password.length < 6) {
+            setError("Password must be at least 6 characters.");
+            return;
+        }
         setLoading(true);
-        setTimeout(() => {
+        const existingLocal = HAVEN_STATE.getUsers().find((u) => u.email.toLowerCase() === cleanEmail.toLowerCase());
+        if (existingLocal && existingLocal.password !== password) {
             setLoading(false);
-            const name = email.split("@")[0].replace(/\./g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-            onLogin(name);
-        }, 900);
+            setError("Incorrect password for this account.");
+            return;
+        }
+        let resolvedName = existingLocal?.name || cleanEmail.split("@")[0].replace(/[._]/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+        let resolvedRole = existingLocal?.role || role;
+        try {
+            const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
+            if (client && client.auth) {
+                const res = await client.auth.signInWithPassword({ email: cleanEmail, password });
+                if (res?.data?.user) {
+                    const meta = res.data.user.user_metadata || {};
+                    resolvedName = meta.full_name || resolvedName;
+                    resolvedRole = meta.role || resolvedRole;
+                }
+            }
+        } catch {}
+        setLoading(false);
+        onLogin({ name: resolvedName, email: cleanEmail, role: resolvedRole });
     }
     return (element(fragment, null,
-        socialModal && (element(SocialAuthModal, { provider: socialModal, onSuccess: (name) => { setSocialModal(null); onLogin(name); }, onClose: () => setSocialModal(null) })),
+        socialModal && (element(SocialAuthModal, { provider: socialModal, onSuccess: (authUser) => { setSocialModal(null); onLogin(authUser); }, onClose: () => setSocialModal(null) })),
+        showForgot && (element(ForgotPasswordModal, { onClose: () => setShowForgot(false) })),
+        showRegister && (element(RegisterModal, { onSuccess: (authUser) => { setShowRegister(false); onLogin(authUser); }, onClose: () => setShowRegister(false) })),
         element("div", { className: "min-h-screen flex" },
             element("div", { className: "hidden lg:flex flex-col justify-between w-[52%] relative overflow-hidden", style: { background: "#0a0a0a" } },
                 HERO_SLIDES.map((s, i) => (element("img", { key: s.img, src: s.img, alt: s.title, className: "absolute inset-0 w-full h-full object-cover transition-opacity duration-1000", style: { opacity: i === slideIdx ? 0.45 : 0 } }))),
@@ -199,22 +407,25 @@ function LoginPage({ onLogin }) {
                             element("div", null,
                                 element("div", { className: "flex justify-between items-center mb-1.5" },
                                     element("label", { className: "text-xs font-medium tracking-wide", style: { color: "#f0e6c8" } }, "Password"),
-                                    element("button", { type: "button", className: "text-xs hover:underline", style: { color: "#c9a96e" } }, "Forgot password?")),
+                                    element("button", { type: "button", onClick: () => setShowForgot(true), className: "text-xs hover:underline", style: { color: "#c9a96e" } }, "Forgot password?")),
                                 element("div", { className: "relative" },
                                     element("input", { type: showPass ? "text" : "password", value: password, onChange: (e) => setPassword(e.target.value), placeholder: "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", className: "w-full px-4 py-3 rounded text-sm outline-none transition-all border pr-10", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") }),
                                     element("button", { type: "button", onClick: () => setShowPass(!showPass), className: "absolute right-3 top-1/2 -translate-y-1/2", style: { color: "#7a6e58" } }, showPass ? (element("svg", { width: "16", height: "16", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: "1.5" },
                                         element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" }))) : (element("svg", { width: "16", height: "16", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: "1.5" },
                                         element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" }),
                                         element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M15 12a3 3 0 11-6 0 3 3 0 016 0z" })))))),
-                            element("div", { className: "flex items-center gap-2" },
-                                element("input", { id: "remember", type: "checkbox", className: "w-3.5 h-3.5", style: { accentColor: "#c9a96e" } }),
-                                element("label", { htmlFor: "remember", className: "text-xs", style: { color: "#7a6e58" } }, "Keep me signed in for 30 days")),
+                            element("div", { className: "flex items-center justify-between gap-2" },
+                                element("div", { className: "flex items-center gap-2" },
+                                    element("input", { id: "remember", type: "checkbox", className: "w-3.5 h-3.5", style: { accentColor: "#c9a96e" } }),
+                                    element("label", { htmlFor: "remember", className: "text-xs", style: { color: "#7a6e58" } }, "Keep me signed in")),
+                                element("div", { className: "flex items-center gap-1" },
+                                    [["customer", "Customer"], ["agent", "Agent"]].map(([r, lbl]) => (element("button", { type: "button", key: r, onClick: () => setRole(r), className: "px-2 py-1 rounded text-xs border transition-all", style: { borderColor: role === r ? "#c9a96e" : "#2a2418", background: role === r ? "#2a1f0a" : "#111111", color: role === r ? "#c9a96e" : "#7a6e58" } }, lbl))))),
                             error && (element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, error)),
                             element("button", { type: "submit", disabled: loading, className: "w-full py-3 rounded text-sm font-semibold tracking-wide transition-all mt-1", style: { background: loading ? "#a08050" : "#c9a96e", color: "#0a0a0a", opacity: loading ? 0.8 : 1 } }, loading ? "Signing in…" : "Sign in to portal")),
                         element("p", { className: "text-xs text-center mt-6", style: { color: "#5a5248" } },
-                            "New agent?",
+                            "New agent or client?",
                             " ",
-                            element("button", { className: "hover:underline", style: { color: "#c9a96e" } }, "Request access from your broker"))),
+                            element("button", { type: "button", onClick: () => setShowRegister(true), className: "hover:underline", style: { color: "#c9a96e" } }, "Create an account / Request access"))),
                     element("p", { className: "text-xs text-center mt-auto pt-10", style: { color: "#3a3228" } }, "\u00A9 2026 Haven Real Estate Group \u00B7 Privacy \u00B7 Terms")),
                 element("div", { className: "relative z-10 lg:hidden flex items-center justify-center gap-3 pb-6 pt-2" },
                     element("div", { className: "flex gap-1.5" }, HERO_SLIDES.map((_, i) => (element("button", { key: i, onClick: () => setSlideIdx(i), className: "rounded-full transition-all duration-300", style: { width: i === slideIdx ? 16 : 5, height: 5, background: i === slideIdx ? "#c9a96e" : "#2a2418" } })))),
@@ -224,22 +435,36 @@ function LoginPage({ onLogin }) {
 return LoginPage;})();
 
 const PropertyModal=(()=>{
-function PropertyModal({ property: p, onClose, statusColor, statusBg }) {
+function PropertyModal({ property: p, onClose, statusColor, statusBg, onStatusChange }) {
     const [tab, setTab] = useState("overview");
     const [inquiryForm, setInquiryForm] = useState({ name: "", email: "", phone: "", message: "" });
     const [reserveForm, setReserveForm] = useState({ name: "", email: "", phone: "", date: "", notes: "" });
     const [inquiryDone, setInquiryDone] = useState(false);
     const [reserveDone, setReserveDone] = useState(false);
+    const [formError, setFormError] = useState("");
     const [submitting, setSubmitting] = useState(false);
     function submitInquiry(e) {
         e.preventDefault();
+        setFormError("");
+        if (!inquiryForm.name.trim() || !isValidEmail(inquiryForm.email) || !inquiryForm.phone.trim() || !inquiryForm.message.trim()) {
+            setFormError("Please fill in your name, a valid email, phone number, and message.");
+            return;
+        }
         setSubmitting(true);
-        setTimeout(() => { setSubmitting(false); setInquiryDone(true); }, 1000);
+        HAVEN_STATE.addInquiry({ propertyId: p.id, propertyTitle: p.title, agent: p.agent, name: inquiryForm.name.trim(), email: inquiryForm.email.trim(), phone: inquiryForm.phone.trim(), message: inquiryForm.message.trim() });
+        setTimeout(() => { setSubmitting(false); setInquiryDone(true); }, 400);
     }
     function submitReserve(e) {
         e.preventDefault();
+        setFormError("");
+        if (!reserveForm.name.trim() || !isValidEmail(reserveForm.email) || !reserveForm.phone.trim() || !reserveForm.date) {
+            setFormError("Please enter client name, valid email, phone number, and preferred viewing date.");
+            return;
+        }
         setSubmitting(true);
-        setTimeout(() => { setSubmitting(false); setReserveDone(true); }, 1000);
+        HAVEN_STATE.addReservation({ propertyId: p.id, propertyTitle: p.title, agent: p.agent, clientName: reserveForm.name.trim(), clientEmail: reserveForm.email.trim(), clientPhone: reserveForm.phone.trim(), viewingDate: reserveForm.date, notes: reserveForm.notes.trim() });
+        if (onStatusChange) onStatusChange(p.id, "Reserved");
+        setTimeout(() => { setSubmitting(false); setReserveDone(true); }, 400);
     }
     return (element("div", { className: "fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6", style: { background: "rgba(0,0,0,0.8)", backdropFilter: "blur(6px)" }, onClick: (e) => e.target === e.currentTarget && onClose() },
         element("div", { className: "w-full sm:max-w-3xl max-h-[95vh] rounded-t-2xl sm:rounded-2xl overflow-hidden flex flex-col border", style: { background: "#111111", borderColor: "#2a2418" } },
@@ -255,7 +480,7 @@ function PropertyModal({ property: p, onClose, statusColor, statusBg }) {
                         element("span", { className: "text-xs", style: { color: "#7a6e58" } }, p.type)),
                     element("h2", { className: "text-xl font-light", style: { fontFamily: "'DM Serif Display', serif", color: "#f0e6c8" } }, p.title),
                     element("p", { className: "text-xs mt-0.5", style: { color: "#7a6e58" } }, p.address))),
-            element("div", { className: "flex border-b flex-shrink-0", style: { borderColor: "#2a2418" } }, ["overview", "inquire", "reserve"].map((t) => (element("button", { key: t, onClick: () => setTab(t), className: "flex-1 py-3 text-sm font-medium capitalize transition-all border-b-2", style: {
+            element("div", { className: "flex border-b flex-shrink-0", style: { borderColor: "#2a2418" } }, ["overview", "inquire", "reserve"].map((t) => (element("button", { type: "button", key: t, onClick: () => { setFormError(""); setTab(t); }, className: "flex-1 py-3 text-sm font-medium capitalize transition-all border-b-2", style: {
                     borderBottomColor: tab === t ? "#c9a96e" : "transparent",
                     color: tab === t ? "#c9a96e" : "#7a6e58",
                     background: "transparent",
@@ -315,6 +540,7 @@ function PropertyModal({ property: p, onClose, statusColor, statusBg }) {
                     element("div", null,
                         element("label", { className: "block text-xs font-medium mb-1.5", style: { color: "#f0e6c8" } }, "Message"),
                         element("textarea", { rows: 4, placeholder: "I'm interested in scheduling a viewing for this property. Could you please provide availability?", value: inquiryForm.message, onChange: (e) => setInquiryForm({ ...inquiryForm, message: e.target.value }), className: "w-full px-4 py-3 rounded text-sm border outline-none transition-all resize-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+                    formError && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, formError),
                     element("button", { type: "submit", disabled: submitting, className: "w-full py-3 rounded text-sm font-semibold transition-all", style: { background: submitting ? "#a08050" : "#c9a96e", color: "#0a0a0a", opacity: submitting ? 0.8 : 1 } }, submitting ? "Sending…" : "Send Inquiry"))))),
                 tab === "reserve" && (element("div", null, p.status !== "Available" ? (element("div", { className: "flex flex-col items-center py-12 text-center" },
                     element("div", { className: "w-12 h-12 rounded-full flex items-center justify-center mb-4", style: { background: statusBg[p.status], border: `1px solid ${statusColor[p.status]}30` } },
@@ -349,6 +575,7 @@ function PropertyModal({ property: p, onClose, statusColor, statusBg }) {
                     element("div", null,
                         element("label", { className: "block text-xs font-medium mb-1.5", style: { color: "#f0e6c8" } }, "Additional Notes"),
                         element("textarea", { rows: 3, placeholder: "Client is pre-approved for \u20B1280M. Looking for a 60-day close\u2026", value: reserveForm.notes, onChange: (e) => setReserveForm({ ...reserveForm, notes: e.target.value }), className: "w-full px-4 py-3 rounded text-sm border outline-none transition-all resize-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+                    formError && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, formError),
                     element("button", { type: "submit", disabled: submitting, className: "w-full py-3 rounded text-sm font-semibold transition-all", style: { background: submitting ? "#a08050" : "#c9a96e", color: "#0a0a0a", opacity: submitting ? 0.8 : 1 } }, submitting ? "Processing…" : "Submit Reservation Request")))))))));
 }
 
@@ -468,13 +695,24 @@ const PROPERTIES = [
 const TYPES = ["All", "Apartment", "Villa", "Penthouse", "Townhouse"];
 const STATUSES = ["All", "Available", "Reserved", "Sold"];
 function CatalogPage({ agentName, onLogout }) {
+    const [properties, setProperties] = useState(() => HAVEN_STATE.getProperties());
+    const [activeTab, setActiveTab] = useState("Catalog");
+    const [showNotifs, setShowNotifs] = useState(false);
     const [search, setSearch] = useState("");
     const [typeFilter, setTypeFilter] = useState("All");
     const [statusFilter, setStatusFilter] = useState("All");
     const [sortBy, setSortBy] = useState("price-desc");
     const [selected, setSelected] = useState(null);
     const [view, setView] = useState("grid");
-    const filtered = PROPERTIES
+    const inquiries = HAVEN_STATE.getInquiries();
+    const reservations = HAVEN_STATE.getReservations();
+    const transactions = HAVEN_STATE.getTransactions();
+    function handleStatusChange(id, newStatus) {
+        const updated = HAVEN_STATE.updatePropertyStatus(id, newStatus);
+        setProperties(updated);
+        if (selected && selected.id === id) setSelected({ ...selected, status: newStatus });
+    }
+    const filtered = properties
         .filter((p) => {
         const q = search.toLowerCase();
         const matchesSearch = p.title.toLowerCase().includes(q) || p.address.toLowerCase().includes(q) || p.type.toLowerCase().includes(q);
@@ -500,6 +738,7 @@ function CatalogPage({ agentName, onLogout }) {
         Sold: "#1a1a1a",
     };
     const initials = agentName.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+    const notifCount = inquiries.length + reservations.length;
     return (element("div", { className: "min-h-screen flex flex-col", style: { background: "#0a0a0a" } },
         element("header", { className: "flex items-center justify-between px-6 py-4 border-b sticky top-0 z-20", style: { background: "#111111", borderColor: "#2a2418" } },
             element("div", { className: "flex items-center gap-3" },
@@ -509,60 +748,110 @@ function CatalogPage({ agentName, onLogout }) {
                 element("span", { className: "font-semibold text-base tracking-widest", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "HAVEN"),
                 element("span", { className: "hidden sm:block text-xs px-2 py-0.5 rounded", style: { background: "#1e1e1e", color: "#7a6e58" } }, "Agent Portal")),
             element("nav", { className: "hidden md:flex items-center gap-6 text-sm", style: { color: "#7a6e58" } },
-                element("button", { className: "font-medium", style: { color: "#c9a96e" } }, "Catalog"),
-                element("button", { className: "hover:text-amber-200 transition-colors" }, "My Listings"),
-                element("button", { className: "hover:text-amber-200 transition-colors" }, "Clients"),
-                element("button", { className: "hover:text-amber-200 transition-colors" }, "Analytics")),
-            element("div", { className: "flex items-center gap-3" },
-                element("button", { className: "relative p-2 rounded-full transition-colors hover:bg-white/5" },
+                ["Catalog", "My Listings", "Clients", "Analytics"].map((t) => (element("button", { type: "button", key: t, onClick: () => setActiveTab(t), className: "transition-colors", style: { color: activeTab === t ? "#c9a96e" : "#7a6e58", fontWeight: activeTab === t ? 600 : 400 } }, t)))),
+            element("div", { className: "flex items-center gap-3 relative" },
+                element("button", { type: "button", onClick: () => setShowNotifs(!showNotifs), "aria-label": "Notifications", className: "relative p-2 rounded-full transition-colors hover:bg-white/5" },
                     element("svg", { width: "18", height: "18", fill: "none", viewBox: "0 0 24 24", stroke: "#7a6e58", strokeWidth: "1.5" },
                         element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" })),
-                    element("span", { className: "absolute top-1 right-1 w-2 h-2 rounded-full", style: { background: "#c9a96e" } })),
+                    notifCount > 0 && element("span", { className: "absolute top-1 right-1 w-2 h-2 rounded-full", style: { background: "#c9a96e" } })),
+                showNotifs && (element("div", { className: "absolute right-0 top-12 w-72 rounded-xl border p-4 z-50", style: { background: "#111111", borderColor: "#2a2418", boxShadow: "0 12px 32px rgba(0,0,0,0.7)" } },
+                    element("div", { className: "flex items-center justify-between mb-3" },
+                        element("p", { className: "text-xs font-semibold uppercase tracking-widest", style: { color: "#c9a96e" } }, "Activity"),
+                        element("button", { type: "button", onClick: () => setShowNotifs(false), className: "text-xs", style: { color: "#7a6e58" } }, "\u2715")),
+                    notifCount === 0 ? element("p", { className: "text-xs py-3", style: { color: "#7a6e58" } }, "No new inquiries or reservations yet.") : element("div", { className: "flex flex-col gap-2 max-h-60 overflow-y-auto" },
+                        inquiries.slice(0, 4).map((inq) => element("div", { key: inq.id, className: "p-2 rounded text-xs", style: { background: "#1a1a1a" } },
+                            element("p", { className: "font-medium", style: { color: "#f0e6c8" } }, `Inquiry: ${inq.propertyTitle}`),
+                            element("p", { style: { color: "#7a6e58" } }, `${inq.name} \u00B7 ${inq.email}`))),
+                        reservations.slice(0, 4).map((res) => element("div", { key: res.id, className: "p-2 rounded text-xs", style: { background: "#1a1a1a" } },
+                            element("p", { className: "font-medium", style: { color: "#6fcf97" } }, `Reserved: ${res.propertyTitle}`),
+                            element("p", { style: { color: "#7a6e58" } }, `${res.clientName} \u00B7 ${res.viewingDate}`)))))),
                 element("div", { className: "flex items-center gap-2 cursor-pointer group", onClick: onLogout },
                     element("div", { className: "w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, initials),
                     element("span", { className: "hidden sm:block text-sm font-medium", style: { color: "#f0e6c8" } }, agentName),
                     element("svg", { width: "14", height: "14", fill: "none", viewBox: "0 0 24 24", stroke: "#7a6e58", strokeWidth: "1.5", className: "group-hover:stroke-red-400 transition-colors" },
                         element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l-3 3m0 0l3 3m-3-3h12.75" }))))),
-        element("div", { className: "px-6 pt-6 pb-4" },
-            element("div", { className: "flex flex-col sm:flex-row sm:items-end justify-between gap-4" },
-                element("div", null,
-                    element("h2", { className: "text-2xl", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "Property Catalog"),
-                    element("p", { className: "text-sm mt-0.5", style: { color: "#7a6e58" } },
-                        filtered.length,
-                        " ",
-                        filtered.length === 1 ? "listing" : "listings",
-                        " found")),
-                element("div", { className: "flex items-center gap-2" },
-                    element("button", { onClick: () => setView("grid"), className: "p-2 rounded transition-colors", style: { background: view === "grid" ? "#c9a96e" : "transparent", color: view === "grid" ? "#0a0a0a" : "#7a6e58" } },
-                        element("svg", { width: "16", height: "16", fill: "currentColor", viewBox: "0 0 16 16" },
-                            element("path", { d: "M1 2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H2a1 1 0 01-1-1V2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H7a1 1 0 01-1-1V2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1h-2a1 1 0 01-1-1V2zM1 7a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H2a1 1 0 01-1-1V7zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H7a1 1 0 01-1-1V7zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1h-2a1 1 0 01-1-1V7zM1 12a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H2a1 1 0 01-1-1v-2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H7a1 1 0 01-1-1v-2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1h-2a1 1 0 01-1-1v-2z" }))),
-                    element("button", { onClick: () => setView("list"), className: "p-2 rounded transition-colors", style: { background: view === "list" ? "#c9a96e" : "transparent", color: view === "list" ? "#0a0a0a" : "#7a6e58" } },
-                        element("svg", { width: "16", height: "16", fill: "currentColor", viewBox: "0 0 16 16" },
-                            element("path", { fillRule: "evenodd", d: "M2.5 12a.5.5 0 01.5-.5h10a.5.5 0 010 1H3a.5.5 0 01-.5-.5zm0-4a.5.5 0 01.5-.5h10a.5.5 0 010 1H3a.5.5 0 01-.5-.5zm0-4a.5.5 0 01.5-.5h10a.5.5 0 010 1H3a.5.5 0 01-.5-.5z" })))))),
-        element("div", { className: "px-6 pb-5 flex flex-col sm:flex-row gap-3" },
-            element("div", { className: "relative flex-1 max-w-xs" },
-                element("svg", { width: "14", height: "14", fill: "none", viewBox: "0 0 24 24", stroke: "#7a6e58", strokeWidth: "2", className: "absolute left-3 top-1/2 -translate-y-1/2" },
-                    element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" })),
-                element("input", { type: "text", placeholder: "Search address, name\u2026", value: search, onChange: (e) => setSearch(e.target.value), className: "w-full pl-9 pr-4 py-2.5 rounded text-sm border outline-none transition-all", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
-            element("div", { className: "flex gap-2 flex-wrap" }, TYPES.map((t) => (element("button", { key: t, onClick: () => setTypeFilter(t), className: "px-3 py-2 rounded text-xs font-medium border transition-all", style: {
-                    borderColor: typeFilter === t ? "#c9a96e" : "#2a2418",
-                    background: typeFilter === t ? "#c9a96e" : "#111111",
-                    color: typeFilter === t ? "#0a0a0a" : "#7a6e58",
-                } }, t)))),
-            element("div", { className: "flex gap-2 flex-wrap" }, STATUSES.map((s) => (element("button", { key: s, onClick: () => setStatusFilter(s), className: "px-3 py-2 rounded text-xs font-medium border transition-all", style: {
-                    borderColor: statusFilter === s ? "#c9a96e" : "#2a2418",
-                    background: statusFilter === s ? "#c9a96e" : "#111111",
-                    color: statusFilter === s ? "#0a0a0a" : "#7a6e58",
-                } }, s)))),
-            element("select", { value: sortBy, onChange: (e) => setSortBy(e.target.value), className: "px-3 py-2 rounded text-xs border outline-none cursor-pointer", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } },
-                element("option", { value: "price-desc" }, "Price: High \u2192 Low"),
-                element("option", { value: "price-asc" }, "Price: Low \u2192 High"),
-                element("option", { value: "sqft" }, "Area: Largest"))),
-        element("main", { className: "px-6 pb-10 flex-1" }, filtered.length === 0 ? (element("div", { className: "flex flex-col items-center justify-center py-24", style: { color: "#7a6e58" } },
-            element("svg", { width: "40", height: "40", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: "1" },
-                element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75" })),
-            element("p", { className: "mt-3 text-sm" }, "No properties match your filters."))) : view === "grid" ? (element("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5" }, filtered.map((p) => (element(PropertyCard, { key: p.id, property: p, onClick: () => setSelected(p), statusColor: statusColor, statusBg: statusBg }))))) : (element("div", { className: "flex flex-col gap-3" }, filtered.map((p) => (element(PropertyRow, { key: p.id, property: p, onClick: () => setSelected(p), statusColor: statusColor, statusBg: statusBg })))))),
-        selected && (element(PropertyModal, { property: selected, onClose: () => setSelected(null), statusColor: statusColor, statusBg: statusBg }))));
+        element("div", { className: "flex md:hidden gap-2 px-6 pt-4 overflow-x-auto" },
+            ["Catalog", "My Listings", "Clients", "Analytics"].map((t) => (element("button", { type: "button", key: t, onClick: () => setActiveTab(t), className: "px-3 py-1.5 rounded text-xs font-medium border flex-shrink-0", style: { borderColor: activeTab === t ? "#c9a96e" : "#2a2418", background: activeTab === t ? "#c9a96e" : "#111111", color: activeTab === t ? "#0a0a0a" : "#7a6e58" } }, t)))),
+        activeTab === "My Listings" ? (element("main", { className: "px-6 py-6 flex-1 max-w-5xl w-full mx-auto" },
+            element("h2", { className: "text-2xl mb-1", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "My Listings"),
+            element("p", { className: "text-sm mb-6", style: { color: "#7a6e58" } }, "Manage property availability across the portal"),
+            element("div", { className: "flex flex-col gap-3" }, properties.map((p) => (element("div", { key: p.id, className: "flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-lg border", style: { background: "#111111", borderColor: "#2a2418" } },
+                element("div", { className: "flex items-center gap-4 min-w-0" },
+                    element("img", { src: p.img, alt: p.title, className: "w-16 h-12 rounded object-cover flex-shrink-0" }),
+                    element("div", { className: "min-w-0" },
+                        element("p", { className: "font-semibold text-sm truncate", style: { color: "#f0e6c8" } }, p.title),
+                        element("p", { className: "text-xs truncate", style: { color: "#7a6e58" } }, `${p.price} \u00B7 Agent: ${p.agent}`))),
+                element("div", { className: "flex items-center gap-2 flex-shrink-0" },
+                    ["Available", "Reserved", "Sold"].map((st) => (element("button", { type: "button", key: st, onClick: () => handleStatusChange(p.id, st), className: "px-3 py-1.5 rounded text-xs font-medium border transition-all", style: { borderColor: p.status === st ? statusColor[st] : "#2a2418", background: p.status === st ? statusBg[st] : "#1a1a1a", color: p.status === st ? statusColor[st] : "#7a6e58" } }, st))))))))))
+        : activeTab === "Clients" ? (element("main", { className: "px-6 py-6 flex-1 max-w-5xl w-full mx-auto" },
+            element("h2", { className: "text-2xl mb-1", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "Clients & Inquiries"),
+            element("p", { className: "text-sm mb-6", style: { color: "#7a6e58" } }, `${inquiries.length} inquiries \u00B7 ${reservations.length} reservations`),
+            inquiries.length === 0 && reservations.length === 0 ? (element("div", { className: "p-10 rounded-lg border text-center", style: { background: "#111111", borderColor: "#2a2418", color: "#7a6e58" } }, "No client inquiries or reservations recorded yet.")) : (element("div", { className: "grid grid-cols-1 md:grid-cols-2 gap-5" },
+                element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
+                    element("p", { className: "text-xs tracking-widest uppercase mb-4", style: { color: "#c9a96e" } }, "Recent Inquiries"),
+                    inquiries.length === 0 ? element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "None yet.") : element("div", { className: "flex flex-col gap-3" }, inquiries.map((inq) => element("div", { key: inq.id, className: "p-3 rounded border", style: { background: "#1a1a1a", borderColor: "#2a2418" } },
+                        element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } }, inq.name),
+                        element("p", { className: "text-xs", style: { color: "#c9a96e" } }, inq.propertyTitle),
+                        element("p", { className: "text-xs mt-1", style: { color: "#7a6e58" } }, `${inq.email} \u00B7 ${inq.phone}`),
+                        element("p", { className: "text-xs mt-2", style: { color: "#a09080" } }, inq.message))))),
+                element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
+                    element("p", { className: "text-xs tracking-widest uppercase mb-4", style: { color: "#c9a96e" } }, "Reservations"),
+                    reservations.length === 0 ? element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "None yet.") : element("div", { className: "flex flex-col gap-3" }, reservations.map((res) => element("div", { key: res.id, className: "p-3 rounded border", style: { background: "#1a1a1a", borderColor: "#2a2418" } },
+                        element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } }, res.clientName),
+                        element("p", { className: "text-xs", style: { color: "#6fcf97" } }, res.propertyTitle),
+                        element("p", { className: "text-xs mt-1", style: { color: "#7a6e58" } }, `Viewing: ${res.viewingDate || "TBD"} \u00B7 ${res.clientEmail}`)))))))))
+        : activeTab === "Analytics" ? (element("main", { className: "px-6 py-6 flex-1 max-w-5xl w-full mx-auto" },
+            element("h2", { className: "text-2xl mb-1", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "Portfolio Analytics"),
+            element("p", { className: "text-sm mb-6", style: { color: "#7a6e58" } }, "Live metrics across listings, inquiries, and revenue"),
+            element("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" }, [
+                { label: "Total Portfolio Value", value: `₱${properties.reduce((s, p) => s + p.priceRaw, 0).toLocaleString("en-PH")}` },
+                { label: "Available Listings", value: `${properties.filter((p) => p.status === "Available").length} / ${properties.length}` },
+                { label: "Client Inquiries", value: String(inquiries.length) },
+                { label: "Completed Transactions", value: String(transactions.length) },
+            ].map(({ label, value }) => (element("div", { key: label, className: "p-5 rounded-lg border", style: { background: "#111111", borderColor: "#2a2418" } },
+                element("p", { className: "text-xs mb-2", style: { color: "#7a6e58" } }, label),
+                element("p", { className: "text-xl font-semibold", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, value)))))))
+        : (element(fragment, null,
+            element("div", { className: "px-6 pt-6 pb-4" },
+                element("div", { className: "flex flex-col sm:flex-row sm:items-end justify-between gap-4" },
+                    element("div", null,
+                        element("h2", { className: "text-2xl", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "Property Catalog"),
+                        element("p", { className: "text-sm mt-0.5", style: { color: "#7a6e58" } },
+                            filtered.length,
+                            " ",
+                            filtered.length === 1 ? "listing" : "listings",
+                            " found")),
+                    element("div", { className: "flex items-center gap-2" },
+                        element("button", { type: "button", onClick: () => setView("grid"), "aria-label": "Grid view", className: "p-2 rounded transition-colors", style: { background: view === "grid" ? "#c9a96e" : "transparent", color: view === "grid" ? "#0a0a0a" : "#7a6e58" } },
+                            element("svg", { width: "16", height: "16", fill: "currentColor", viewBox: "0 0 16 16" },
+                                element("path", { d: "M1 2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H2a1 1 0 01-1-1V2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H7a1 1 0 01-1-1V2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1h-2a1 1 0 01-1-1V2zM1 7a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H2a1 1 0 01-1-1V7zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H7a1 1 0 01-1-1V7zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1h-2a1 1 0 01-1-1V7zM1 12a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H2a1 1 0 01-1-1v-2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1H7a1 1 0 01-1-1v-2zm5 0a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 01-1 1h-2a1 1 0 01-1-1v-2z" }))),
+                        element("button", { type: "button", onClick: () => setView("list"), "aria-label": "List view", className: "p-2 rounded transition-colors", style: { background: view === "list" ? "#c9a96e" : "transparent", color: view === "list" ? "#0a0a0a" : "#7a6e58" } },
+                            element("svg", { width: "16", height: "16", fill: "currentColor", viewBox: "0 0 16 16" },
+                                element("path", { fillRule: "evenodd", d: "M2.5 12a.5.5 0 01.5-.5h10a.5.5 0 010 1H3a.5.5 0 01-.5-.5zm0-4a.5.5 0 01.5-.5h10a.5.5 0 010 1H3a.5.5 0 01-.5-.5zm0-4a.5.5 0 01.5-.5h10a.5.5 0 010 1H3a.5.5 0 01-.5-.5z" })))))),
+            element("div", { className: "px-6 pb-5 flex flex-col sm:flex-row gap-3 flex-wrap" },
+                element("div", { className: "relative flex-1 min-w-48 max-w-xs" },
+                    element("svg", { width: "14", height: "14", fill: "none", viewBox: "0 0 24 24", stroke: "#7a6e58", strokeWidth: "2", className: "absolute left-3 top-1/2 -translate-y-1/2" },
+                        element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" })),
+                    element("input", { type: "text", placeholder: "Search address, name\u2026", value: search, onChange: (e) => setSearch(e.target.value), className: "w-full pl-9 pr-4 py-2.5 rounded text-sm border outline-none transition-all", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+                element("div", { className: "flex gap-2 flex-wrap" }, TYPES.map((t) => (element("button", { type: "button", key: t, onClick: () => setTypeFilter(t), className: "px-3 py-2 rounded text-xs font-medium border transition-all", style: {
+                        borderColor: typeFilter === t ? "#c9a96e" : "#2a2418",
+                        background: typeFilter === t ? "#c9a96e" : "#111111",
+                        color: typeFilter === t ? "#0a0a0a" : "#7a6e58",
+                    } }, t)))),
+                element("div", { className: "flex gap-2 flex-wrap" }, STATUSES.map((s) => (element("button", { type: "button", key: s, onClick: () => setStatusFilter(s), className: "px-3 py-2 rounded text-xs font-medium border transition-all", style: {
+                        borderColor: statusFilter === s ? "#c9a96e" : "#2a2418",
+                        background: statusFilter === s ? "#c9a96e" : "#111111",
+                        color: statusFilter === s ? "#0a0a0a" : "#7a6e58",
+                    } }, s)))),
+                element("select", { value: sortBy, onChange: (e) => setSortBy(e.target.value), className: "px-3 py-2 rounded text-xs border outline-none cursor-pointer", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } },
+                    element("option", { value: "price-desc" }, "Price: High \u2192 Low"),
+                    element("option", { value: "price-asc" }, "Price: Low \u2192 High"),
+                    element("option", { value: "sqft" }, "Area: Largest"))),
+            element("main", { className: "px-6 pb-10 flex-1" }, filtered.length === 0 ? (element("div", { className: "flex flex-col items-center justify-center py-24", style: { color: "#7a6e58" } },
+                element("svg", { width: "40", height: "40", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: "1" },
+                    element("path", { strokeLinecap: "round", strokeLinejoin: "round", d: "M2.25 12l8.954-8.955c.44-.439 1.152-.439 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75" })),
+                element("p", { className: "mt-3 text-sm" }, "No properties match your filters."))) : view === "grid" ? (element("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5" }, filtered.map((p) => (element(PropertyCard, { key: p.id, property: p, onClick: () => setSelected(p), statusColor: statusColor, statusBg: statusBg }))))) : (element("div", { className: "flex flex-col gap-3" }, filtered.map((p) => (element(PropertyRow, { key: p.id, property: p, onClick: () => setSelected(p), statusColor: statusColor, statusBg: statusBg })))))),
+            selected && (element(PropertyModal, { property: selected, onClose: () => setSelected(null), statusColor: statusColor, statusBg: statusBg, onStatusChange: handleStatusChange }))))));
 }
 function PropertyCard({ property: p, onClick, statusColor, statusBg, }) {
     return (element("div", { onClick: onClick, className: "rounded-lg overflow-hidden border cursor-pointer group transition-all hover:-translate-y-0.5 hover:shadow-lg", style: { background: "#111111", borderColor: "#2a2418", boxShadow: "0 0 0 0 transparent" } },
@@ -692,12 +981,13 @@ const PROPERTIES = [
     },
 ];
 // ─── Main Component ───────────────────────────────────────────────────────────
-function CustomerFlow({ agentName, onLogout }) {
+function CustomerFlow({ agentName, userRole, rbacNotice, onDismissNotice, onLogout }) {
+    const properties = HAVEN_STATE.getProperties();
     const [step, setStep] = useState("catalogue");
     const [selectedProperty, setSelectedProperty] = useState(null);
     const [inquirySent, setInquirySent] = useState(false);
     const [reservationData, setReservationData] = useState({});
-    const [paymentData, setPaymentData] = useState({});
+    const [paymentData, setPaymentData] = useState({ dpPercent: "10", interestRate: "6.5", termYears: "20" });
     const [modeData, setModeData] = useState({ modeType: "Bank Transfer" });
     const [search, setSearch] = useState("");
     const [typeFilter, setTypeFilter] = useState("All");
@@ -712,7 +1002,7 @@ function CustomerFlow({ agentName, onLogout }) {
         "payment-mode": "Mode of Payment",
         revenue: "Revenue",
     };
-    const filtered = PROPERTIES.filter((p) => {
+    const filtered = properties.filter((p) => {
         const q = search.toLowerCase();
         const matchSearch = p.title.toLowerCase().includes(q) || p.address.toLowerCase().includes(q);
         const matchType = typeFilter === "All" || p.type === typeFilter;
@@ -746,6 +1036,9 @@ function CustomerFlow({ agentName, onLogout }) {
                     width: `${((stepIdx + 1) / STEP_ORDER.length) * 100}%`,
                 } })),
         element("main", { className: "flex-1 p-6 max-w-5xl mx-auto w-full" },
+            rbacNotice && (element("div", { className: "mb-5 px-4 py-3 rounded-lg border flex items-center justify-between gap-3 text-xs", style: { background: "#1a0a0a", borderColor: "#3a1515", color: "#f87171" } },
+                element("span", null, rbacNotice),
+                element("button", { type: "button", onClick: onDismissNotice, style: { color: "#f87171" } }, "\u2715"))),
             step === "catalogue" && (element("div", null,
                 element(StepHeader, { step: 1, total: 6, title: "Browse Catalogue", sub: "Select a property to proceed" }),
                 element("div", { className: "flex gap-3 mb-5 flex-wrap" },
@@ -801,7 +1094,7 @@ function CustomerFlow({ agentName, onLogout }) {
                                 ". I would love to schedule a viewing at your convenience. When are you available?"),
                             element(ChatBubble, { from: "customer", name: agentName }, "I am interested in viewing the property this weekend. What time works best?"),
                             element(ChatBubble, { from: "agent", name: selectedProperty.agent }, "Saturday at 2:00 PM works perfectly. I will send a confirmation to your email. Shall we proceed to reservation?")),
-                        element("button", { onClick: () => setStep("reserve"), className: "w-full py-3 rounded text-sm font-semibold transition-all", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Proceed to Reservation \u2192"))) : (element(InquiryForm, { agentName: selectedProperty.agent, propertyTitle: selectedProperty.title, onSend: () => setInquirySent(true) })))))),
+                        element("button", { onClick: () => setStep("reserve"), className: "w-full py-3 rounded text-sm font-semibold transition-all", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Proceed to Reservation \u2192"))) : (element(InquiryForm, { agentName: selectedProperty.agent, propertyId: selectedProperty.id, propertyTitle: selectedProperty.title, onSend: () => setInquirySent(true) })))))),
             step === "reserve" && selectedProperty && (element("div", null,
                 element(StepHeader, { step: 3, total: 6, title: "Reserve Property", sub: "Hold the property for 48 hours" }),
                 element("button", { onClick: () => setStep("communicate"), className: "text-xs mb-5", style: { color: "#7a6e58" } }, "\u2190 Back"),
@@ -810,7 +1103,7 @@ function CustomerFlow({ agentName, onLogout }) {
                     element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
                         element("p", { className: "text-xs tracking-widest uppercase mb-4", style: { color: "#c9a96e" } }, "Reservation Details"),
                         element("div", { className: "p-3 rounded mb-4 text-xs leading-relaxed", style: { background: "#1a1500", border: "1px solid #2a2418", color: "#a08050" } }, "\u26A0 Submitting holds the property for 48 hrs. A signed agreement is required to confirm."),
-                        element(ReservationForm, { data: reservationData, onChange: setReservationData, onSubmit: () => setStep("payment") }))))),
+                        element(ReservationForm, { property: selectedProperty, data: reservationData, onChange: setReservationData, onSubmit: () => setStep("payment") }))))),
             step === "payment" && selectedProperty && (element("div", null,
                 element(StepHeader, { step: 4, total: 6, title: "Down Payment", sub: "Submit initial payment to confirm reservation" }),
                 element("button", { onClick: () => setStep("reserve"), className: "text-xs mb-5", style: { color: "#7a6e58" } }, "\u2190 Back"),
@@ -827,7 +1120,7 @@ function CustomerFlow({ agentName, onLogout }) {
                     element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
                         element("p", { className: "text-xs tracking-widest uppercase mb-4", style: { color: "#c9a96e" } }, "Payment Mode"),
                         element(ModeOfPaymentForm, { data: modeData, onChange: setModeData, onSubmit: () => setStep("revenue") }))))),
-            step === "revenue" && selectedProperty && (element(RevenueComputation, { property: selectedProperty, paymentData: paymentData, modeData: modeData, reservationData: reservationData, onReset: () => { setStep("catalogue"); setSelectedProperty(null); setPaymentData({}); setModeData({ modeType: "Bank Transfer" }); setReservationData({}); } })))));
+            step === "revenue" && selectedProperty && (element(RevenueComputation, { property: selectedProperty, paymentData: paymentData, modeData: modeData, reservationData: reservationData, onReset: () => { setStep("catalogue"); setSelectedProperty(null); setPaymentData({ dpPercent: "10", interestRate: "6.5", termYears: "20" }); setModeData({ modeType: "Bank Transfer" }); setReservationData({}); } })))));
 }
 // ─── Sub-components ──────────────────────────────────────────────────────────
 function StepHeader({ step, total, title, sub }) {
@@ -846,13 +1139,20 @@ function ChatBubble({ from, name, children }) {
         element("div", { className: "w-7 h-7 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold", style: { background: isAgent ? "#2a2418" : "#c9a96e", color: isAgent ? "#c9a96e" : "#0a0a0a" } }, name.split(" ").map(w => w[0]).join("").slice(0, 2)),
         element("div", { className: `max-w-[80%] rounded-xl px-3 py-2 text-xs leading-relaxed`, style: { background: isAgent ? "#1a1a1a" : "#2a2010", color: isAgent ? "#a09080" : "#d4b97a", borderRadius: isAgent ? "4px 14px 14px 14px" : "14px 4px 14px 14px" } }, children)));
 }
-function InquiryForm({ agentName, propertyTitle, onSend }) {
+function InquiryForm({ agentName, propertyId, propertyTitle, onSend }) {
     const [form, setForm] = useState({ name: "", email: "", phone: "", message: `I am interested in ${propertyTitle}. Could we schedule a viewing?` });
+    const [err, setErr] = useState("");
     const [loading, setLoading] = useState(false);
     function handleSend(e) {
         e.preventDefault();
+        setErr("");
+        if (!form.name.trim() || !isValidEmail(form.email) || !form.phone.trim() || !form.message.trim()) {
+            setErr("Please enter your name, a valid email, phone number, and message.");
+            return;
+        }
         setLoading(true);
-        setTimeout(() => { setLoading(false); onSend(); }, 800);
+        HAVEN_STATE.addInquiry({ propertyId, propertyTitle, agent: agentName, name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), message: form.message.trim() });
+        setTimeout(() => { setLoading(false); onSend(); }, 400);
     }
     return (element("form", { onSubmit: handleSend, className: "flex flex-col gap-3" },
         element("p", { className: "text-xs tracking-widest uppercase mb-1", style: { color: "#c9a96e" } },
@@ -868,6 +1168,7 @@ function InquiryForm({ agentName, propertyTitle, onSend }) {
         element("div", null,
             element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Message"),
             element("textarea", { rows: 3, value: form.message, onChange: (e) => setForm({ ...form, message: e.target.value }), className: "w-full px-3 py-2.5 rounded text-sm border outline-none resize-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+        err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
         element("button", { type: "submit", disabled: loading, className: "w-full py-3 rounded text-sm font-semibold", style: { background: loading ? "#a08050" : "#c9a96e", color: "#0a0a0a" } }, loading ? "Sending…" : "Send Inquiry")));
 }
 function PropertySummaryCard({ p, showPrice }) {
@@ -894,8 +1195,18 @@ function PropertySummaryCard({ p, showPrice }) {
                     element("p", { className: "text-xs font-medium", style: { color: "#f0e6c8" } }, p.agent),
                     element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "Listing Agent"))))));
 }
-function ReservationForm({ data, onChange, onSubmit }) {
-    function handleSubmit(e) { e.preventDefault(); onSubmit(); }
+function ReservationForm({ property, data, onChange, onSubmit }) {
+    const [err, setErr] = useState("");
+    function handleSubmit(e) {
+        e.preventDefault();
+        setErr("");
+        if (!String(data.clientName || "").trim() || !isValidEmail(data.clientEmail) || !String(data.clientPhone || "").trim() || !data.viewingDate) {
+            setErr("Please fill in client name, a valid email, phone number, and preferred viewing date.");
+            return;
+        }
+        HAVEN_STATE.addReservation({ propertyId: property.id, propertyTitle: property.title, agent: property.agent, clientName: data.clientName.trim(), clientEmail: data.clientEmail.trim(), clientPhone: data.clientPhone.trim(), viewingDate: data.viewingDate, notes: (data.notes || "").trim() });
+        onSubmit();
+    }
     const set = (k, v) => onChange({ ...data, [k]: v });
     return (element("form", { onSubmit: handleSubmit, className: "flex flex-col gap-3" },
         [
@@ -911,6 +1222,7 @@ function ReservationForm({ data, onChange, onSubmit }) {
         element("div", null,
             element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Notes"),
             element("textarea", { rows: 2, placeholder: "Any notes for the agent\u2026", value: data.notes || "", onChange: (e) => set("notes", e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none resize-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+        err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
         element("button", { type: "submit", className: "w-full py-3 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Confirm Reservation \u2192")));
 }
 function DownPaymentForm({ property, data, onChange, onSubmit }) {
@@ -1003,9 +1315,26 @@ function PaymentSummaryCard({ p, paymentData }) {
             element("span", { className: "text-xs font-semibold", style: { color: highlight ? "#c9a96e" : "#f0e6c8" } }, value))))));
 }
 function ModeOfPaymentForm({ data, onChange, onSubmit }) {
+    const [err, setErr] = useState("");
     const set = (k, v) => onChange({ ...data, [k]: v });
     const modes = ["Bank Transfer", "Cash", "Cheque", "Online (GCash/Maya)"];
-    function handleSubmit(e) { e.preventDefault(); onSubmit(); }
+    function handleSubmit(e) {
+        e.preventDefault();
+        setErr("");
+        if ((data.modeType === "Bank Transfer" || data.modeType === "Cheque") && (!String(data.bankName || "").trim() || !String(data.accountNo || "").trim() || !String(data.accountName || "").trim())) {
+            setErr("Please enter Bank Name, Account Number, and Account Name.");
+            return;
+        }
+        if (data.modeType === "Online (GCash/Maya)" && !String(data.ewalletNo || "").trim()) {
+            setErr("Please enter your Mobile Number / E-wallet.");
+            return;
+        }
+        if (!String(data.refNo || "").trim()) {
+            setErr("Please enter a Reference / OR Number.");
+            return;
+        }
+        onSubmit();
+    }
     return (element("form", { onSubmit: handleSubmit, className: "flex flex-col gap-4" },
         element("div", null,
             element("label", { className: "block text-xs mb-2", style: { color: "#7a6e58" } }, "Select Mode"),
@@ -1029,6 +1358,7 @@ function ModeOfPaymentForm({ data, onChange, onSubmit }) {
         element("div", null,
             element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Reference / OR Number"),
             element("input", { type: "text", placeholder: "REF-20260904-0001", value: data.refNo || "", onChange: (e) => set("refNo", e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" }, onFocus: (e) => (e.target.style.borderColor = "#c9a96e"), onBlur: (e) => (e.target.style.borderColor = "#2a2418") })),
+        err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
         element("button", { type: "submit", className: "w-full py-3 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Confirm Payment & Compute Revenue \u2192")));
 }
 // ─── Revenue Computation ─────────────────────────────────────────────────────
@@ -1048,6 +1378,17 @@ function RevenueComputation({ property, paymentData, modeData, reservationData, 
     const totalPayment = monthlyAmort * n + dp;
     const totalInterest = totalPayment - price;
     const totalRevenue = totalPayment;
+    useEffect(() => {
+        HAVEN_STATE.addTransaction({
+            propertyId: property.id,
+            propertyTitle: property.title,
+            clientName: reservationData.clientName || "Client",
+            modeType: modeData.modeType,
+            refNo: modeData.refNo || "",
+            downPayment: dp,
+            totalRevenue,
+        });
+    }, []);
     // Amortization schedule first 12 months
     const schedule = [];
     let balance = loan;
