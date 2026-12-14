@@ -1387,25 +1387,32 @@ function PropertyEditorModal({ initial, defaultAgent, agents, onClose, onSaved }
 }
 
 // ─── Customer Dashboard & Acquisition Flow ────────────────────────────────────
+function canPayForReservation(reservation, revenues) {
+  if (!reservation) return false;
+  const active = reservation.status === "confirmed"
+    || (reservation.status === "pending" && Date.parse(reservation.hold_expires_at) > Date.now());
+  return active && !revenues.some((payment) =>
+    payment.reservation_id === reservation.id && (payment.verified || payment.status !== "rejected"));
+}
+
 function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onLogout, onOpenPublic }) {
   const [tab, setTab] = useState("Browse & Acquire");
   const [properties, setProperties] = useState([]);
   const [classifications, setClassifications] = useState([]);
   const [agents, setAgents] = useState([]);
   const [selectedAgent, setSelectedAgent] = useState(null);
-  const [myReviews, setMyReviews] = useState([]);
-  const [notificationLogs, setNotificationLogs] = useState([]);
   const [blueprintProp, setBlueprintProp] = useState(null);
   const [inquiries, setInquiries] = useState([]);
   const [reservations, setReservations] = useState([]);
-  const [viewings, setViewings] = useState([]);
   const [revenues, setRevenues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
+  const [customerRequest] = useState(() => ({ version: 0 }));
   const [step, setStep] = useState("catalogue");
   const [selectedProperty, setSelectedProperty] = useState(null);
   const [activeInquiry, setActiveInquiry] = useState(null);
   const [reservationData, setReservationData] = useState({ clientName: currentUser?.name || "", clientEmail: currentUser?.email || "" });
+  const [paymentFlow] = useState(() => ({ reservationId: null, version: 0 }));
   const [paymentData, setPaymentData] = useState({ dpPercent: "10", interestRate: "6.5", termYears: "20" });
   const [modeData, setModeData] = useState({ modeType: "Bank Transfer" });
   const [submittedRevenue, setSubmittedRevenue] = useState(null);
@@ -1415,36 +1422,30 @@ function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onL
   const [selectedMsgInquiryId, setSelectedMsgInquiryId] = useState(null);
 
   async function loadCustomerData() {
+    const version = ++customerRequest.version;
     setLoading(true); setLoadErr("");
     try {
-      const [props, inqs, resvs, revs, clsRows, agRows, revRows] = await Promise.all([
+      const [props, inqs, resvs, revs, clsRows, agRows] = await Promise.all([
         HAVEN_API.fetchProperties(),
         HAVEN_API.fetchInquiries(),
         HAVEN_API.fetchReservations(),
         HAVEN_API.fetchRevenues(),
         HAVEN_EXT_API.fetchClassifications().catch(() => []),
         HAVEN_EXT_API.listAgents().catch(() => []),
-        HAVEN_EXT_API.fetchMyReviews().catch(() => []),
       ]);
+      if (version !== customerRequest.version) return;
       setProperties(props);
       setInquiries(inqs);
       setReservations(resvs);
       setRevenues(revs);
       setClassifications(clsRows);
       setAgents(agRows);
-      setMyReviews(revRows);
       if (!selectedMsgInquiryId && inqs.length > 0) setSelectedMsgInquiryId(inqs[0].id);
-      try {
-        const vw = await HAVEN_API.fetchViewings();
-        setViewings(vw);
-        if (vw.length > 0) {
-          setNotificationLogs(await HAVEN_EXT_API.fetchNotificationLogs(vw.map((x) => x.id)));
-        } else {
-          setNotificationLogs([]);
-        }
-      } catch { setViewings([]); setNotificationLogs([]); }
-    } catch (e) { setLoadErr((e && e.message) || "Failed to load data from Supabase."); }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (version === customerRequest.version) setLoadErr(e?.message || "Failed to load data from Supabase.");
+    } finally {
+      if (version === customerRequest.version) setLoading(false);
+    }
   }
   useEffect(() => {
     loadCustomerData();
@@ -1454,6 +1455,29 @@ function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onL
     return () => { u1(); u2(); u3(); };
   }, []);
 
+  function openPayment(reservation, property) {
+    if (!canPayForReservation(reservation, revenues)) return;
+    setSelectedProperty(property);
+    paymentFlow.reservationId = reservation.id;
+    paymentFlow.version++;
+    setPaymentData({ dpPercent: "10", interestRate: "6.5", termYears: "20" });
+    setModeData({ modeType: "Bank Transfer" });
+    setSubmittedRevenue(null);
+    setStep("payment");
+    setTab("Browse & Acquire");
+  }
+
+  function backToReservations() {
+    paymentFlow.reservationId = null;
+    paymentFlow.version++;
+    setStep("catalogue");
+    setTab("Reservations & Payments");
+  }
+
+  const paymentVersion = paymentFlow.version;
+  const paymentReservation = reservations.find((r) => r.id === paymentFlow.reservationId);
+  const paymentUnavailable = (step === "payment" || step === "payment-mode")
+    && !canPayForReservation(paymentReservation, revenues);
   const tabs = ["Browse & Acquire", "Agent Directory", "Messages", "Viewing Appointments", "Reservations & Payments"];
   const STEP_ORDER = ["catalogue", "communicate", "reserve", "payment", "payment-mode", "revenue"];
   const stepIdx = STEP_ORDER.indexOf(step);
@@ -1546,31 +1570,53 @@ function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onL
               element("div", { className: "p-3 rounded mb-4 text-xs leading-relaxed", style: { background: "#1a1500", border: "1px solid #2a2418", color: "#a08050" } }, "Submitting places a 48-hour hold on this residence pending agent approval and down payment verification."),
               element(ReservationForm, {
                 property: selectedProperty, data: reservationData, onChange: setReservationData,
-                onSubmit: (created) => { setReservationData((prev) => ({ ...prev, id: created?.id })); loadCustomerData(); setStep("payment"); }
+                onSubmit: (created) => {
+                  setReservations((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
+                  openPayment(created, selectedProperty);
+                  loadCustomerData();
+                }
               })))),
 
-        step === "payment" && selectedProperty && element("div", null,
+        paymentUnavailable && element("div", { className: "flex flex-col items-start gap-3" },
+          element("p", { role: "alert", style: { color: "#f87171" } }, "This reservation is no longer available for payment."),
+          element("button", { type: "button", onClick: backToReservations, className: "text-xs underline", style: { color: "#c9a96e" } }, "Back to Reservations & Payments")),
+
+        step === "payment" && selectedProperty && !paymentUnavailable && element("div", null,
           element(StepHeader, { step: 4, total: 6, title: "Down Payment & Mortgage", sub: "Configure down payment percentage and loan terms" }),
-          element("button", { type: "button", onClick: () => setStep("reserve"), className: "text-xs mb-5", style: { color: "#7a6e58" } }, "\u2190 Back"),
+          element("button", { type: "button", onClick: backToReservations, className: "text-xs mb-5", style: { color: "#7a6e58" } }, "\u2190 Back to Reservations & Payments"),
           element("div", { className: "grid grid-cols-1 md:grid-cols-2 gap-5" },
             element(PropertySummaryCard, { p: selectedProperty, showPrice: true }),
             element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
               element(DownPaymentForm, { property: selectedProperty, data: paymentData, onChange: setPaymentData, onSubmit: () => setStep("payment-mode") })))),
 
-        step === "payment-mode" && selectedProperty && element("div", null,
+        step === "payment-mode" && selectedProperty && !paymentUnavailable && element("div", null,
           element(StepHeader, { step: 5, total: 6, title: "Mode of Payment", sub: "Submit your payment reference for agent verification" }),
           element("button", { type: "button", onClick: () => setStep("payment"), className: "text-xs mb-5", style: { color: "#7a6e58" } }, "\u2190 Back"),
           element("div", { className: "grid grid-cols-1 md:grid-cols-2 gap-5" },
             element(PaymentSummaryCard, { p: selectedProperty, paymentData }),
             element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
               element(ModeOfPaymentForm, {
-                property: selectedProperty, paymentData, reservationData, data: modeData, onChange: setModeData,
-                onSubmit: (createdRev) => { setSubmittedRevenue(createdRev); loadCustomerData(); setStep("revenue"); }
+                property: selectedProperty, paymentData, reservation: paymentReservation, data: modeData, onChange: setModeData,
+                canSubmit: () => canPayForReservation(paymentReservation, revenues),
+                onSubmit: (createdRev) => {
+                  setRevenues((prev) => [createdRev, ...prev.filter((r) => r.id !== createdRev.id)]);
+                  if (paymentVersion === paymentFlow.version) {
+                    setSubmittedRevenue(createdRev);
+                    setStep("revenue");
+                  }
+                  loadCustomerData();
+                }
               })))),
 
         step === "revenue" && selectedProperty && element(RevenueComputation, {
-          property: selectedProperty, paymentData, modeData, reservationData, submittedRevenue,
-          onReset: () => { setStep("catalogue"); setSelectedProperty(null); setSubmittedRevenue(null); setModeData({ modeType: "Bank Transfer" }); setReservationData({ clientName: currentUser?.name || "", clientEmail: currentUser?.email || "" }); }
+          property: selectedProperty, paymentData, modeData, submittedRevenue,
+          onReset: () => {
+            setStep("catalogue");
+            setSelectedProperty(null);
+            paymentFlow.reservationId = null;
+            setSubmittedRevenue(null);
+            setReservationData({ clientName: currentUser?.name || "", clientEmail: currentUser?.email || "" });
+          }
         })),
 
       tab === "Agent Directory" && element("div", null,
@@ -1595,7 +1641,7 @@ function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onL
           element("div", { className: "md:col-span-2" }, selectedMsgInquiry && element(MessagingPanel, { inquiry: selectedMsgInquiry, currentUser })))),
 
       tab === "Viewing Appointments" && element(CustomerViewingsTab, {
-        properties, viewings, agents, selectedAgent, myReviews, notificationLogs, currentUser, onReload: loadCustomerData
+        properties, agents, selectedAgent, currentUser
       }),
 
       tab === "Reservations & Payments" && element("div", null,
@@ -1605,14 +1651,18 @@ function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onL
           element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
             element("p", { className: "text-xs uppercase tracking-widest mb-4", style: { color: "#c9a96e" } }, `My Reservations (${reservations.length})`),
             reservations.length === 0 ? element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "No reservations yet.")
-            : element("div", { className: "flex flex-col gap-3" }, reservations.map((r) => element("div", { key: r.id, className: "p-3 rounded border", style: { background: "#1a1a1a", borderColor: "#2a2418" } },
-              element("div", { className: "flex items-center justify-between gap-2 mb-1" },
-                element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } }, r.property_title),
-                element(StatusBadge, { status: r.status })),
-              element("p", { className: "text-xs", style: { color: "#7a6e58" } }, `Viewing Date: ${r.viewing_date} \u00B7 Agent: ${r.agent_name}`),
-              r.status === "pending" && element("div", { className: "flex items-center justify-between mt-2" },
-                element("span", { className: "text-xs", style: { color: "#c9a96e" } }, timeRemaining(r.hold_expires_at)),
-                element("button", { type: "button", onClick: async () => { await HAVEN_API.updateReservationStatus(r.id, "cancelled"); loadCustomerData(); }, className: "text-xs underline", style: { color: "#f87171" } }, "Cancel Hold")))))),
+            : element("div", { className: "flex flex-col gap-3" }, reservations.map((r) => {
+              const property = properties.find((p) => p.id === r.property_id);
+              return element("div", { key: r.id, className: "p-3 rounded border", style: { background: "#1a1a1a", borderColor: "#2a2418" } },
+                element("div", { className: "flex items-center justify-between gap-2 mb-1" },
+                  element("p", { className: "text-sm font-semibold", style: { color: "#f0e6c8" } }, r.property_title),
+                  element(StatusBadge, { status: r.status })),
+                element("p", { className: "text-xs", style: { color: "#7a6e58" } }, `Viewing Date: ${r.viewing_date} \u00B7 Agent: ${r.agent_name}`),
+                r.status === "pending" && element("div", { className: "flex items-center justify-between mt-2" },
+                  element("span", { className: "text-xs", style: { color: "#c9a96e" } }, timeRemaining(r.hold_expires_at)),
+                  element("button", { type: "button", onClick: async () => { await HAVEN_API.updateReservationStatus(r.id, "cancelled"); loadCustomerData(); }, className: "text-xs underline", style: { color: "#f87171" } }, "Cancel Hold")),
+                property && canPayForReservation(r, revenues) && element("button", { type: "button", onClick: () => openPayment(r, property), className: "mt-3 px-3 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Continue Payment"));
+            }))),
           element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
             element("p", { className: "text-xs uppercase tracking-widest mb-4", style: { color: "#c9a96e" } }, `My Payments (${revenues.length})`),
             revenues.length === 0 ? element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "No payment submissions yet.")
@@ -1625,7 +1675,7 @@ function CustomerFlow({ agentName, currentUser, rbacNotice, onDismissNotice, onL
     blueprintProp && element(BlueprintViewerModal, { property: blueprintProp, onClose: () => setBlueprintProp(null) }));
 }
 
-function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myReviews, notificationLogs, currentUser, onReload }) {
+function CustomerViewingsTab({ properties, agents, selectedAgent, currentUser }) {
   const [propId, setPropId] = useState(() => (properties[0] && String(properties[0].id)) || "");
   const [agentId, setAgentId] = useState(() => selectedAgent?.id || (agents && agents[0] && agents[0].id) || "");
   const [slots, setSlots] = useState([]);
@@ -1639,6 +1689,29 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
   const [reschedAppt, setReschedAppt] = useState(null);
   const [reschedTime, setReschedTime] = useState("");
   const [reschedReason, setReschedReason] = useState("");
+  const [viewingData, setViewingData] = useState({ status: "loading" });
+  const [viewingRequest] = useState(() => ({ version: 0 }));
+
+  async function loadViewings() {
+    const version = ++viewingRequest.version;
+    setViewingData({ status: "loading" });
+    try {
+      const viewings = await HAVEN_API.fetchViewings();
+      const [myReviews, notificationLogs] = await Promise.all([
+        HAVEN_EXT_API.fetchMyReviews().catch(() => []),
+        HAVEN_EXT_API.fetchNotificationLogs(viewings.map((v) => v.id)).catch(() => []),
+      ]);
+      if (version === viewingRequest.version) setViewingData({ status: "ready", viewings, myReviews, notificationLogs });
+    } catch {
+      if (version === viewingRequest.version) setViewingData({ status: "error" });
+    }
+  }
+
+  useEffect(() => {
+    loadViewings();
+    const unsubscribe = HAVEN_API.subscribe('cust-viewings', 'viewing_appointments', null, loadViewings);
+    return () => { unsubscribe(); viewingRequest.version++; };
+  }, []);
 
   useEffect(() => {
     if (selectedAgent?.id) setAgentId(selectedAgent.id);
@@ -1675,7 +1748,7 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
       setDateTime(""); setNotes("");
       const nRes = await HAVEN_EXT_API.triggerNotification(created.id, 'booking_acknowledgement');
       setNotifyNote(`Booking saved. Notification — Email: ${nRes?.email?.status || 'unavailable'}, SMS: ${nRes?.sms?.status || 'unavailable'}`);
-      await onReload();
+      await loadViewings();
     } catch (ex) { setErr(ex.message || "Could not schedule viewing."); }
     finally { setSaving(false); }
   }
@@ -1693,11 +1766,12 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
       await HAVEN_EXT_API.requestReschedule(reschedAppt.id, iso, reschedReason);
       await HAVEN_EXT_API.triggerNotification(reschedAppt.id, 'reschedule_requested');
       setReschedAppt(null); setReschedTime(""); setReschedReason("");
-      await onReload();
+      await loadViewings();
     } catch (ex) { setErr(ex.message || "Could not request reschedule."); }
     finally { setSaving(false); }
   }
 
+  const { status: viewingStatus, viewings = [], myReviews = [], notificationLogs = [] } = viewingData;
   return element("div", null,
     element("h2", { className: "text-2xl mb-1", style: { fontFamily: "'DM Serif Display', serif", color: "#c9a96e" } }, "Viewing Appointments"),
     element("p", { className: "text-sm mb-6", style: { color: "#7a6e58" } }, "Schedule private property tours in Asia/Manila time, track notifications, and rate completed viewings"),
@@ -1722,8 +1796,12 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
         err && element("p", { className: "text-xs text-red-400" }, err),
         element("button", { type: "submit", disabled: saving, className: "w-full py-2.5 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, saving ? "Scheduling\u2026" : "Request Viewing Appointment")),
       element("div", { className: "rounded-lg border p-5", style: { background: "#111111", borderColor: "#2a2418" } },
-        element("p", { className: "text-xs uppercase tracking-widest mb-4", style: { color: "#c9a96e" } }, `My Appointments (${viewings.length})`),
-        viewings.length === 0 ? element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "No appointments scheduled yet.")
+        element("p", { className: "text-xs uppercase tracking-widest mb-4", style: { color: "#c9a96e" } }, viewingStatus === "ready" ? `My Appointments (${viewings.length})` : "My Appointments"),
+        viewingStatus === "loading" ? element("p", { role: "status", className: "text-xs", style: { color: "#a09080" } }, "Loading appointments\u2026")
+        : viewingStatus === "error" ? element("div", { className: "flex flex-col items-start gap-2" },
+          element("p", { role: "alert", className: "text-xs", style: { color: "#f87171" } }, "Could not load your appointments."),
+          element("button", { type: "button", onClick: loadViewings, className: "text-xs underline", style: { color: "#c9a96e" } }, "Retry"))
+        : viewings.length === 0 ? element("p", { className: "text-xs", style: { color: "#7a6e58" } }, "No appointments scheduled yet.")
         : element("div", { className: "flex flex-col gap-3" }, viewings.map((v) => {
             const existingReview = (myReviews || []).find((r) => r.appointment_id === v.id);
             const logs = (notificationLogs || []).filter((l) => l.appointment_id === v.id);
@@ -1738,7 +1816,7 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
               element("div", { className: "flex flex-wrap gap-3 mt-2" },
                 (v.status === "scheduled" || v.status === "confirmed") && element(fragment, null,
                   element("button", { type: "button", onClick: () => { setReschedAppt(v); setReschedTime(""); setReschedReason(""); }, className: "text-xs underline", style: { color: "#c9a96e" } }, "Request Reschedule"),
-                  element("button", { type: "button", onClick: async () => { await HAVEN_API.updateViewingStatus(v.id, "cancelled"); await HAVEN_EXT_API.triggerNotification(v.id, 'cancellation'); onReload(); }, className: "text-xs underline", style: { color: "#f87171" } }, "Cancel Appointment")),
+                  element("button", { type: "button", onClick: async () => { await HAVEN_API.updateViewingStatus(v.id, "cancelled"); await HAVEN_EXT_API.triggerNotification(v.id, 'cancellation'); loadViewings(); }, className: "text-xs underline", style: { color: "#f87171" } }, "Cancel Appointment")),
                 v.status === "completed" && v.agent_id && !existingReview && element("button", { type: "button", onClick: () => setRatingAppt(v), className: "px-2.5 py-1 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Rate Agent"),
                 existingReview && element("span", { className: "text-xs", style: { color: "#6fcf97" } }, `Rated \u2605 ${existingReview.rating}/5`)));
           })))),
@@ -1750,7 +1828,7 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
         element("div", { className: "flex gap-2 justify-end" },
           element("button", { type: "button", onClick: () => setReschedAppt(null), className: "px-3 py-2 rounded text-xs border", style: { borderColor: "#2a2418", color: "#7a6e58" } }, "Cancel"),
           element("button", { type: "submit", disabled: saving, className: "px-4 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Submit Request")))),
-    ratingAppt && element(AgentRatingModal, { appointment: ratingAppt, onClose: () => setRatingAppt(null), onSubmitted: () => { setRatingAppt(null); onReload(); } }));
+    ratingAppt && element(AgentRatingModal, { appointment: ratingAppt, onClose: () => setRatingAppt(null), onSubmitted: () => { setRatingAppt(null); loadViewings(); } }));
 }
 
 // ─── Flow Sub-components ──────────────────────────────────────────────────────
@@ -1905,7 +1983,7 @@ function PaymentSummaryCard({ p, paymentData }) {
       element("span", { className: "text-xs font-semibold", style: { color: highlight ? "#c9a96e" : "#f0e6c8" } }, value))));
 }
 
-function ModeOfPaymentForm({ property, paymentData, reservationData, data, onChange, onSubmit }) {
+function ModeOfPaymentForm({ property, paymentData, reservation, data, onChange, canSubmit, onSubmit }) {
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(false);
   const set = (k, v) => onChange({ ...data, [k]: v });
@@ -1913,6 +1991,10 @@ function ModeOfPaymentForm({ property, paymentData, reservationData, data, onCha
 
   async function handleSubmit(e) {
     e.preventDefault(); setErr("");
+    if (loading) return;
+    if (!canSubmit()) {
+      setErr("This reservation is no longer available for payment."); return;
+    }
     if ((data.modeType === "Bank Transfer" || data.modeType === "Cheque") && (!String(data.bankName || "").trim() || !String(data.accountNo || "").trim() || !String(data.accountName || "").trim())) {
       setErr("Please enter Bank Name, Account Number, and Account Name."); return;
     }
@@ -1927,9 +2009,9 @@ function ModeOfPaymentForm({ property, paymentData, reservationData, data, onCha
       const m = computeMortgage(property.priceRaw, paymentData.dpPercent, paymentData.interestRate, paymentData.termYears);
       const created = await HAVEN_API.createRevenue({
         property_id: property.id,
-        reservation_id: reservationData?.id || null,
+        reservation_id: reservation.id,
         property_title: property.title,
-        client_name: reservationData?.clientName || "Client",
+        client_name: reservation.client_name,
         mode_type: data.modeType,
         ref_no: data.refNo.trim(),
         down_payment: Number(m.dp.toFixed(2)),
@@ -1964,11 +2046,11 @@ function ModeOfPaymentForm({ property, paymentData, reservationData, data, onCha
     element("button", { type: "submit", disabled: loading, className: "w-full py-3 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, loading ? "Submitting Payment\u2026" : "Submit Payment for Verification \u2192"));
 }
 
-function RevenueComputation({ property, paymentData, modeData, reservationData, submittedRevenue, onReset }) {
+function RevenueComputation({ property, paymentData, modeData, submittedRevenue, onReset }) {
   const m = computeMortgage(property.priceRaw, paymentData.dpPercent, paymentData.interestRate, paymentData.termYears);
   const isVerified = submittedRevenue?.verified === true;
   const receiptObj = submittedRevenue || {
-    property_title: property.title, client_name: reservationData?.clientName || "Client",
+    property_title: property.title, client_name: "Client",
     mode_type: modeData.modeType, ref_no: modeData.refNo, down_payment: m.dp, total_revenue: m.totalRevenue,
     verified: false, status: "pending", created_at: new Date().toISOString()
   };
@@ -1985,7 +2067,7 @@ function RevenueComputation({ property, paymentData, modeData, reservationData, 
         element("p", { className: "text-xs tracking-widest uppercase mb-4", style: { color: "#c9a96e" } }, "Transaction Details"),
         [
           { label: "Property", value: property.title },
-          { label: "Client", value: reservationData.clientName || "\u2014" },
+          { label: "Client", value: receiptObj.client_name || "\u2014" },
           { label: "Mode of Payment", value: modeData.modeType },
           { label: "Reference No.", value: modeData.refNo || "\u2014" },
           { label: "Verification Status", value: isVerified ? "Verified" : "Pending Verification" },

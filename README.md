@@ -41,21 +41,34 @@ out after a successful update. The `?auth=recovery` URL alone grants no session 
 password-update access. Email delivery and the hosted Site URL/Redirect URL
 configuration require an end-to-end check on the intended Supabase project.
 
-## Static deployment
+## Deployment
 
-Publish only these six files:
+For a full deployment on Vercel, use the repository root with the **Other**
+framework preset and leave the build command unset. Include `api/notify-appointment.js`
+as a serverless function at `POST /api/notify-appointment`. The [Vercel ignore file](.vercelignore)
+excludes the SQL migrations and tests from deployment. Apply the migrations in
+`supabase/migrations/` in filename order to the Supabase project separately.
+
+The browser needs these seven files at the site root:
 
 - `index.html`
 - `style.css`
 - `admin-portal.css`
 - `admin-portal.js`
+- `haven-features.js`
 - `supabase-config.js`
 - `script.js`
 
-The frontend configuration may contain only the project URL and a publishable
-key. Never put a Supabase secret/service-role key in these files. Do not publish
-SQL, bootstrap scripts, development dependencies, or test fixtures as app assets.
-Supabase JavaScript is pinned to `2.120.0` in `index.html`.
+For a frontend-only deployment, copy those seven files to the static host.
+Appointment email and SMS require the serverless endpoint on the same origin.
+
+Set `SUPABASE_URL`, `SUPABASE_ANON_KEY` (the publishable key), and
+`SUPABASE_SERVICE_ROLE_KEY` in Vercel for the same project configured in
+`supabase-config.js`. Set `RESEND_API_KEY` and `NOTIFY_FROM_EMAIL` for email, and
+`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` for SMS.
+Keep the service-role key and provider credentials in the server environment.
+The browser config uses the project URL and publishable key. Supabase JavaScript
+is pinned to `2.120.0` in `index.html`.
 
 ## Verification
 
