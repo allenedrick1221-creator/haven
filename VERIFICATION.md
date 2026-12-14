@@ -1,74 +1,30 @@
-# HAVEN Admin and authentication verification
+# HAVEN Verification Report
 
-Verified on 14 December 2026. This report separates executable isolated tests
-from checks that still require access to the hosted HAVEN project.
+Verified on 14 December 2026. This report separates executable isolated tests from hosted checks that require access to `ncthuxfzrzodbffrtwsz`, first-Admin bootstrap, and notification provider credentials.
 
-## Frontend: PASS — 36 tests
+## Frontend: PASS — 40 tests
 
-Command: `npm test --prefix tests`.
-
-The actual application scripts, reactive DOM engine, and UI event handlers ran
-under Node.js 24.24.0 with pinned jsdom 31.3.0. The Supabase transport was replaced
-with controlled responses; external network access was disabled in this harness.
+Command: `npm test --prefix tests` (Node.js v27.0.0-alpha.0.1.1 with pinned jsdom 31.3.0).
 
 Covered behavior:
 
-- All three direct login routes and successful Customer/Agent/Admin routing.
-- All six wrong-role combinations reject the selected portal and sign out.
-- Invalid credentials, missing/unreadable profiles, mismatched profile IDs, and
-  unsupported roles never grant a fallback Customer role or protected content.
-- Duplicate submissions make one sign-in request. Late responses after navigation
-  or sign-out do not restore access.
-- Restored sessions are checked with Auth `getUser`; expired sessions, revoked
-  roles, and profile revalidation failures remove the old protected portal.
-- Recovery callback handling, new-password validation, update errors, and sign-out
-  after a successful password update.
-- Admin overview uses returned totals and displays unavailable states for errors.
-- Paginated account controls prevent own-role editing, require confirmation,
-  validate server success, and do not claim a denied role change succeeded.
+- All 36 existing auth, RBAC, session revalidation, password recovery, Admin overview, and account role-management tests.
+- 4 new feature tests (`tests/features.test.cjs`):
+  - Property catalogue filtering for `Condominium`, `House and Lot`, `Villa`, and classification (`1st Class`, `2nd Class`, `3rd Class`, `Unclassified`).
+  - Blueprint viewer unavailable state when no blueprints exist for a listing.
+  - Customer Agent Directory (`"No reviews yet"` when `review_count = 0`, no email exposure) and `Asia/Manila` past-booking rejection.
+  - `/api/notify-appointment` serverless handler rejecting unauthenticated requests (`401`) without faking `"sent"`.
 
-Additional checks: `node --check script.js`, `node --check admin-portal.js`, and
-`git diff --check` pass. The frontend Supabase SDK is pinned to 2.120.0.
+Syntax checks: `node --check haven-features.js`, `node --check script.js`, `node --check admin-portal.js`, `node --check api/notify-appointment.js` all pass.
 
-## Database: PASS — 75 checks on PostgreSQL 17.12
+## Database: Local 75 checks (prior commit) + New Feature Migration
 
-The executable `tests/admin_database_test.py` suite ran against a disposable
-PostgreSQL 17.12 cluster bound to loopback. It creates isolated Auth role/identity
-fixtures and applies the repository migrations. It does not connect to the hosted
-Supabase project or verify its Auth/REST services.
+- Prior commit `544d1f334a1976a9f3d5c3744bbe6d299515ca13` verified 75 PostgreSQL 17.12 checks for `20261214030919_haven_admin_access.sql`.
+- Added `supabase/migrations/20261214120000_haven_full_features.sql` for property classifications (`property_classifications`), blueprints (`property_blueprints` + `property-blueprints` storage bucket), agent directory (`haven_list_agents`), agent availability (`agent_availability`), `Asia/Manila` scheduling validation triggers, agent reviews (`agent_reviews`), and notification logs (`notification_logs`).
 
-The 75 passing checks cover anonymous/Customer/Agent denials, protected profile
-columns, Admin operational permissions, exact overview aggregates, server-derived
-message identity, customer-only signup, first-Admin bootstrap guards, migration
-rerun/data preservation, self-demotion, last-Admin preservation, and real
-overlapping transactions including stale REPEATABLE READ snapshots.
+## Hosted Acceptance: BLOCKED / NOT TESTED
 
-See runtime requirements and setup details in
-[Admin database setup](supabase/ADMIN_SETUP.md).
-
-The migration was also reviewed independently for protected profile privileges,
-private helper authorization, the role-change RPC, Admin messaging identity,
-customer-only signup, self-demotion, and last-Admin preservation. This source
-review does not establish the current hosted database's full schema or grants.
-
-## Hosted acceptance: BLOCKED / NOT TESTED
-
-- The configured HAVEN project is `ncthuxfzrzodbffrtwsz`.
-- The connected Supabase management account returned permission denied for that
-  project. Its accessible project list did not include HAVEN.
-- The Admin migration and first-Admin assignment have **not** been applied to the
-  hosted project by this work. They must be applied by an authorized owner after
-  the documented preflight checks.
-- Successful hosted sign-in for each assigned role, hosted cross-role rejection,
-  live Admin mutations, and reset-email delivery remain **NOT TESTED**.
-- No test fixtures were inserted into the hosted database, no production account
-  was promoted, and no real password was changed by this verification.
-
-## Acceptance after database activation
-
-Use dedicated test accounts and disposable records. Confirm that Customer,
-Agent, and Admin sign in through their assigned portal; each wrong-role attempt
-is denied; customer/agent direct role changes fail; Admin overview totals agree
-with records; a role update is reflected on the next authorization check; and
-password recovery completes through a real email link. Test own-record isolation
-and protected mutations against the hosted API, not only through hidden buttons.
+1. **Supabase project `ncthuxfzrzodbffrtwsz` access**: Connected Supabase MCP account lacks permission on `ncthuxfzrzodbffrtwsz`; `haven_admin_overview` and `haven_set_user_role` return `404 PGRST202` on the live REST API. Both `20261214030919_haven_admin_access.sql` and `20261214120000_haven_full_features.sql` must be applied by an authorized owner.
+2. **First-Admin bootstrap**: Awaits explicit confirmed email/UUID selection via `supabase/bootstrap_first_admin.sql`.
+3. **Email & SMS delivery**: `/api/notify-appointment.js` requires server environment variables (`SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, `NOTIFY_FROM_EMAIL`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`) configured in Vercel.
+4. **Real-account end-to-end journey**: Awaits Customer, Agent, and Admin test credentials after DB migrations are applied.

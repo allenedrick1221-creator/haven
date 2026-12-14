@@ -56,6 +56,7 @@ async function createApp(options = {}) {
     rpcResponses: { ...(options.rpcResponses || {}) },
     tableErrors: { ...(options.tableErrors || {}) },
     tables: clone(options.tables || {}),
+    agents: clone(options.agents || []),
     overview: clone(options.overview || DEFAULT_OVERVIEW),
   };
   const callbacks = new Set();
@@ -178,6 +179,7 @@ async function createApp(options = {}) {
         return { data: clone(profile), error: null };
       }
       if (name === 'expire_overdue_reservations') return { data: 0, error: null };
+      if (name === 'haven_list_agents') return { data: state.agents || [], error: null };
       throw new Error('Unexpected RPC in UI test: ' + name);
     },
     channel(name) {
