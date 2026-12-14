@@ -709,10 +709,28 @@ const LoginPage = (() => {
 
     async function handleOAuth(provider) {
       setError("");
+      const providerName = provider === "google" ? "Google" : "LinkedIn";
       try {
-        const { error: oauthErr } = await reqClient().auth.signInWithOAuth({ provider, options: { redirectTo: window.location.origin } });
-        if (oauthErr) setError(oauthErr.message);
-      } catch (ex) { setError(ex.message || `${provider} sign-in is not configured on this Supabase project.`); }
+        const cfg = window.HAVEN_SUPABASE_CONFIG;
+        if (!cfg?.url || !cfg?.anonKey) throw new Error("Authentication is unavailable.");
+        const response = await fetch(cfg.url.replace(/\/$/, "") + "/auth/v1/settings", {
+          headers: { apikey: cfg.anonKey },
+          cache: "no-store"
+        });
+        if (!response.ok) throw new Error("Could not check sign-in availability.");
+        const settings = await response.json();
+        if (settings.external?.[provider] !== true) {
+          setError(providerName + " sign-in is not enabled. Please sign in with your email and password.");
+          return;
+        }
+        const { data, error: oauthErr } = await reqClient().auth.signInWithOAuth({
+          provider, options: { redirectTo: window.location.origin, skipBrowserRedirect: true }
+        });
+        if (oauthErr || !data?.url) throw new Error("Could not start social sign-in.");
+        window.location.assign(data.url);
+      } catch (ex) {
+        setError(providerName + " sign-in is temporarily unavailable. Please sign in with your email and password.");
+      }
     }
 
     async function handleSubmit(e) {
