@@ -1,0 +1,12 @@
+{
+  "name": "haven-isolated-ui-tests",
+  "private": true,
+  "version": "1.0.0",
+  "description": "DOM integration tests using actual HAVEN app code and a stub Supabase client; no live authentication or data mutations.",
+  "scripts": {
+    "test": "node --test auth-ui.test.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "31.3.0"
+  }
+}

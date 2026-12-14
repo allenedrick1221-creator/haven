@@ -1,0 +1,129 @@
+.haven-admin {
+  --ha-bg: #0a0a0a;
+  --ha-panel: #111111;
+  --ha-border: #30291d;
+  --ha-gold: #c9a96e;
+  --ha-text: #f0e6c8;
+  --ha-muted: #b2a48c;
+  min-height: 100vh;
+  color: var(--ha-text);
+  background: var(--ha-bg);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.haven-admin *, .haven-admin *::before, .haven-admin *::after { box-sizing: border-box; }
+.haven-admin-lead h1, .haven-admin-lead p, .haven-admin-content h2, .haven-admin-content h3, .haven-admin-content p { margin: 0; }
+.haven-admin-lead h1, .haven-admin-content h2 { font-family: 'DM Serif Display', Georgia, serif; font-weight: 400; color: var(--ha-gold); }
+.haven-admin-lead h1 { font-size: clamp(28px, 4vw, 36px); line-height: 1.2; }
+.haven-admin-content h2 { font-size: 25px; line-height: 1.3; }
+.haven-admin-content h3 { font-size: 15px; font-weight: 600; }
+.haven-admin-header button, .haven-admin-nav button, .haven-admin-content button, .haven-admin-content input, .haven-admin-content select { font-family: inherit; }
+.haven-admin button { cursor: pointer; }
+.haven-admin button:disabled, .haven-admin input:disabled, .haven-admin select:disabled { cursor: not-allowed; opacity: .55; }
+.haven-admin button:focus-visible, .haven-admin input:focus-visible, .haven-admin select:focus-visible {
+  outline: 2px solid #e7c886;
+  outline-offset: 3px;
+}
+.haven-admin-header { border-bottom: 1px solid var(--ha-border); background: #10100e; }
+.haven-admin-topbar { max-width: 1280px; padding: 18px 28px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+.haven-admin-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.haven-admin-session { color: var(--ha-muted); font-size: 12px; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.haven-admin-lead { max-width: 1280px; margin: 0 auto; padding: 30px 28px 24px; display: grid; gap: 10px; }
+.haven-admin-eyebrow { color: var(--ha-gold); font-size: 10px; letter-spacing: .16em; font-weight: 600; }
+.haven-admin-muted { color: var(--ha-muted); font-size: 12px; line-height: 1.65; }
+.haven-admin-nav { max-width: 1224px; padding: 0 0 14px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--ha-border); }
+.haven-admin-nav-button { padding: 10px 22px; border: 1px solid transparent; border-radius: 6px; color: var(--ha-muted); background: transparent; font-size: 13px; font-weight: 600; }
+.haven-admin-nav-button:hover { background: #1b1812; color: var(--ha-text); }
+.haven-admin-nav-button.is-active { background: #282115; color: #efd49e; border-color: #6b5630; }
+.haven-admin-content { max-width: 1280px; padding: 26px 28px 48px; margin: 0 auto; width: 100%; }
+.haven-admin-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 24px; flex-wrap: wrap; }
+.haven-admin-section-heading > div { display: grid; gap: 6px; }
+.haven-admin-button { border: 1px solid #594a2f; background: #18150f; color: #e2c897; border-radius: 6px; padding: 9px 14px; font-size: 12px; font-weight: 600; line-height: 1.4; min-height: 38px; white-space: nowrap; }
+.haven-admin-button:hover:not(:disabled) { border-color: var(--ha-gold); background: #282115; }
+.haven-admin-button--quiet { border-color: var(--ha-border); color: var(--ha-muted); background: transparent; }
+.haven-admin-button--primary { background: var(--ha-gold); border-color: var(--ha-gold); color: #14110b; }
+.haven-admin-button--primary:hover:not(:disabled) { background: #dfc18a; color: #14110b; }
+.haven-admin-text-button { font-size: 12px; color: var(--ha-gold); padding: 5px 0; border: 0; background: transparent; text-decoration: underline; text-underline-offset: 3px; }
+.haven-admin-empty { padding: 42px 20px; text-align: center; color: var(--ha-muted); border: 1px dashed #4b402c; border-radius: 8px; background: #11100e; }
+.haven-admin-empty-inline { margin-top: 20px !important; color: var(--ha-muted); font-size: 13px; }
+.haven-admin-error, .haven-admin-success { border: 1px solid #704044; border-radius: 8px; background: #281316; color: #ffb1b7; padding: 15px 18px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+.haven-admin-success { background: #102219; border-color: #29563d; color: #a0e3b7; }
+.haven-admin-error p { flex: 1; min-width: 200px; }
+.haven-admin-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 24px; }
+.haven-admin-stat { background: linear-gradient(130deg, #18150f, #111111 70%); border: 1px solid var(--ha-border); border-radius: 9px; padding: 22px 20px; min-width: 0; }
+.haven-admin-stat-label { color: #c5b99f; font-size: 12px; }
+.haven-admin-stat-value { color: #e2c897; font-family: 'DM Serif Display', Georgia, serif; font-size: clamp(20px, 2.2vw, 28px); line-height: 1.35; margin: 12px 0 8px !important; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.haven-admin-stat--positive .haven-admin-stat-value { color: #91d5aa; }
+.haven-admin-overview-grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 24px; }
+.haven-admin-panel { background: var(--ha-panel); border: 1px solid var(--ha-border); border-radius: 9px; padding: 24px; min-width: 0; }
+.haven-admin-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
+.haven-admin-portfolio-value { color: #e2c897; font-family: 'DM Serif Display', Georgia, serif; font-size: 29px; line-height: 1.35; margin-bottom: 8px !important; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.haven-admin-distribution { display: grid; gap: 18px; margin: 26px 0; }
+.haven-admin-distribution-label { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 8px; font-size: 12px; color: #c7bca6; }
+.haven-admin-distribution-label strong { color: var(--ha-text); font-variant-numeric: tabular-nums; }
+.haven-admin-track { height: 6px; background: #25231d; border-radius: 10px; overflow: hidden; }
+.haven-admin-fill { height: 100%; border-radius: inherit; background: #c9a96e; }
+.haven-admin-fill--available { background: #79b48d; }
+.haven-admin-fill--reserved { background: #c9a96e; }
+.haven-admin-fill--sold { background: #8f9bb3; }
+.haven-admin-footnote { font-size: 11px; color: var(--ha-muted); line-height: 1.7; margin-top: 20px !important; }
+.haven-admin-queue { padding: 0; list-style: none; margin: 0; }
+.haven-admin-queue li + li { border-top: 1px solid #29251d; }
+.haven-admin-queue button { display: flex; justify-content: space-between; align-items: center; width: 100%; padding: 16px 0; gap: 18px; color: var(--ha-text); border: 0; background: transparent; text-align: left; font-size: 13px; }
+.haven-admin-queue button:hover { color: var(--ha-gold); }
+.haven-admin-count { min-width: 32px; padding: 3px 9px; text-align: center; border-radius: 5px; border: 1px solid #56452b; background: #251e12; color: #e1c591; font-size: 12px; font-variant-numeric: tabular-nums; }
+.haven-admin-next-action { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--ha-border); display: flex; align-items: center; justify-content: space-between; gap: 15px; flex-wrap: wrap; }
+.haven-admin-next-action p { flex: 1; min-width: 160px; }
+.haven-admin-filters { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 22px; }
+.haven-admin-field { display: flex; flex-direction: column; gap: 7px; min-width: 130px; }
+.haven-admin-field label { color: #c5b99f; font-size: 12px; font-weight: 500; }
+.haven-admin-field input, .haven-admin-field select { width: 100%; min-height: 40px; padding: 9px 12px; border: 1px solid #54472f; border-radius: 5px; background: #13120f; color: var(--ha-text); font-size: 13px; }
+.haven-admin-field input::placeholder { color: #9e927e; }
+.haven-admin-field select { padding-right: 28px; }
+.haven-admin-search-field { flex: 1; min-width: 240px; }
+.haven-admin-accounts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 0; margin: 0; list-style: none; }
+.haven-admin-account { border: 1px solid var(--ha-border); border-radius: 8px; padding: 20px; background: var(--ha-panel); min-width: 0; }
+.haven-admin-account-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.haven-admin-account-identity { min-width: 0; }
+.haven-admin-account-identity h3 { font-size: 15px; margin-bottom: 4px; overflow-wrap: anywhere; }
+.haven-admin-account-email { color: #c2b49a; font-size: 12px; margin-bottom: 6px !important; overflow-wrap: anywhere; }
+.haven-admin-role { font-size: 10px; font-weight: 600; line-height: 1.5; border: 1px solid #4c4b47; border-radius: 5px; padding: 3px 8px; color: #cfcbc1; background: #22221f; flex-shrink: 0; }
+.haven-admin-role--admin { border-color: #705c35; color: #ecd19b; background: #2b2316; }
+.haven-admin-role--agent { border-color: #355740; color: #a1d6b3; background: #17271c; }
+.haven-admin-account-controls { display: flex; align-items: flex-end; gap: 12px; margin-top: 22px; }
+.haven-admin-account-controls .haven-admin-field { flex: 1; }
+.haven-admin-own-role { margin-top: 22px !important; color: #b8a989; font-size: 12px; border-top: 1px solid #2b261b; padding-top: 16px; }
+.haven-admin-review { padding: 22px; margin-bottom: 22px; border-radius: 8px; border: 1px solid #8a7043; background: #211b11; display: grid; gap: 10px; }
+.haven-admin-review > p { overflow-wrap: anywhere; }
+.haven-admin-review-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.haven-admin-pagination { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-top: 22px; }
+.haven-admin-pagination-buttons { display: flex; gap: 8px; }
+.haven-admin-operations { max-width: 1280px; margin: 0 auto; padding-top: 8px; }
+.haven-admin-operations > div { min-height: 0; }
+.haven-admin-access { min-height: 100vh; padding: 60px 24px; background: #0a0a0a; color: #c9a96e; text-align: center; }
+@media (max-width: 1279px) {
+  .haven-admin-nav { margin-left: 28px; margin-right: 28px; }
+}
+@media (max-width: 1000px) {
+  .haven-admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .haven-admin-overview-grid { grid-template-columns: 1fr; }
+  .haven-admin-session { display: none; }
+}
+@media (max-width: 720px) {
+  .haven-admin-accounts { grid-template-columns: 1fr; }
+  .haven-admin-topbar, .haven-admin-lead, .haven-admin-content { padding-left: 18px; padding-right: 18px; }
+  .haven-admin-topbar { gap: 14px; }
+  .haven-admin-header-actions { gap: 8px; }
+  .haven-admin-nav { margin-left: 18px; margin-right: 18px; }
+  .haven-admin-panel { padding: 20px; }
+  .haven-admin-section-heading { align-items: flex-start; }
+}
+@media (max-width: 420px) {
+  .haven-admin-stats { grid-template-columns: 1fr; }
+  .haven-admin-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+  .haven-admin-nav-button { padding-left: 9px; padding-right: 9px; }
+  .haven-admin-account { padding: 16px; }
+  .haven-admin-account-controls { flex-wrap: wrap; }
+  .haven-admin-account-controls .haven-admin-field { min-width: 150px; }
+  .haven-admin-filters > .haven-admin-field, .haven-admin-search-field { min-width: 0; width: 100%; flex-basis: 100%; }
+}

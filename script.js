@@ -5,18 +5,27 @@ let frames = new Map(), active = null, pending = false;
 const LOGIN_ROLES = { login: 'customer', 'agent-login': 'agent', 'admin-login': 'admin' };
 const ROLE_LABELS = { customer: 'Customer', agent: 'Agent', admin: 'Admin' };
 function isLoginRoute(r) { return Object.prototype.hasOwnProperty.call(LOGIN_ROLES, r); }
-function routeForRole(role) { return role === 'agent' ? 'catalog' : role === 'admin' ? 'admin' : 'flow'; }
+function routeForRole(role) { return ({ customer: 'flow', agent: 'catalog', admin: 'admin' })[role] || 'login'; }
+function loginRouteForRole(role) { return role === 'agent' ? 'agent-login' : role === 'admin' ? 'admin-login' : 'login'; }
+function isProtectedRoute(r) { return ['flow', 'catalog', 'admin'].includes(r); }
 function initialRoute() {
-  const portal = new URLSearchParams(window.location.search).get('portal');
+  const params = new URLSearchParams(window.location.search);
+  const hash = new URLSearchParams(window.location.hash.slice(1));
+  if (params.get('auth') === 'recovery' || hash.get('type') === 'recovery') return 'reset-password';
+  const portal = params.get('portal');
   return portal === 'agent' ? 'agent-login' : portal === 'admin' ? 'admin-login' : portal === 'customer' ? 'login' : 'landing';
 }
 function syncPortalUrl(r) {
   const url = new URL(window.location.href);
   if (isLoginRoute(r)) url.searchParams.set('portal', LOGIN_ROLES[r]);
   else url.searchParams.delete('portal');
+  if (r === 'reset-password') url.searchParams.set('auth', 'recovery');
+  else url.searchParams.delete('auth');
   window.history.replaceState(null, '', url.pathname + url.search + url.hash);
 }
 let route = initialRoute(), user = '', currentUser = null, rbacNotice = '', authBooting = true, authRevision = 0;
+let authNotice = '', authNoticeTone = 'error', authFlowRevision = 0;
+let loginInFlight = false, passwordRecoveryReady = false, recoverySaving = false;
 
 const SAMPLE_PROPERTIES_SEED = [
   { title: "The Meridian Penthouse", address: "88 Skyline Blvd, Unit PH4, Bonifacio Global City, Taguig", price: "₱272,600,000", price_raw: 272600000, beds: 4, baths: 4, sqft: 3800, type: "Penthouse", status: "Available", img: "https://images.unsplash.com/photo-1628744876497-eb30460be9f6?w=800&h=550&fit=crop&auto=format", agent_name: "Victoria Ashworth", description: "A breathtaking full-floor penthouse crowning BGC's most coveted address. Featuring 12-ft ceilings, wraparound terraces with panoramic city views, and a chef's kitchen finished in Calacatta marble.", amenities: ["Rooftop Pool", "Concierge 24/7", "Private Elevator", "Wine Cellar", "Gym", "Valet Parking"], year_built: 2022, parking: 2 },
@@ -135,14 +144,12 @@ const HAVEN_API = {
     } catch {}
   },
   async getProfileForUser(u) {
+    if (!u?.id) throw new Error('Your session could not be verified. Please sign in again.');
     const c = reqClient();
     const { data, error } = await c.from('profiles').select('id,email,full_name,role').eq('id', u.id).single();
-    if (error || !data) {
-      const fallbackName = u.user_metadata?.full_name || u.email?.split('@')[0] || 'User';
-      return { id: u.id, email: u.email || '', name: fallbackName, role: 'customer' };
-    }
-    if (!['customer', 'agent', 'admin'].includes(data.role)) throw new Error('Unrecognized account role.');
-    return { id: data.id, email: data.email, name: data.full_name, role: data.role };
+    if (error || !data || data.id !== u.id) throw new Error('Your account profile could not be verified. Please try again or contact your administrator.');
+    if (!Object.prototype.hasOwnProperty.call(ROLE_LABELS, data.role)) throw new Error('Your account role is not supported. Please contact your administrator.');
+    return { id: data.id, email: data.email, name: String(data.full_name || data.email || 'HAVEN user'), role: data.role };
   },
   async fetchProperties() {
     await HAVEN_API.expireOverdue();
@@ -292,6 +299,36 @@ const HAVEN_API = {
   }
 };
 
+// The database profile is the only source of portal permissions.
+const HAVEN_AUTH = {
+  async signInForRole(email, password, expectedRole) {
+    if (!Object.prototype.hasOwnProperty.call(ROLE_LABELS, expectedRole)) throw new Error('Select a valid login portal.');
+    if (loginInFlight) throw new Error('A sign-in is already in progress.');
+    loginInFlight = true;
+    const flowRevision = authFlowRevision;
+    let client;
+    let signedIn = false;
+    try {
+      client = reqClient();
+      const { data, error } = await client.auth.signInWithPassword({ email: email.trim(), password });
+      if (error || !data?.user) throw new Error(error?.message || 'Invalid email or password.');
+      signedIn = true;
+      const profile = await HAVEN_API.getProfileForUser(data.user);
+      if (flowRevision !== authFlowRevision) throw new Error('Sign-in was cancelled because the page changed. Please sign in again.');
+      if (profile.role !== expectedRole) throw new Error('This account is not authorized for the ' + ROLE_LABELS[expectedRole] + ' portal. Use your assigned portal or contact the administrator.');
+      return profile;
+    } catch (error) {
+      if (signedIn) {
+        currentUser = null; user = '';
+        try { await client.auth.signOut({ scope: 'local' }); } catch {}
+      }
+      throw error;
+    } finally {
+      loginInFlight = false;
+    }
+  }
+};
+
 // ─── Minimal Reactive DOM Engine ──────────────────────────────────────────────
 function useState(initial) {
   const f = active, i = f.index++;
@@ -353,14 +390,18 @@ function build(v, path, svg = false) {
   return n;
 }
 function navigate(r, opts = {}) {
+  ++authFlowRevision;
   if (opts.signOut) {
+    ++authRevision;
     currentUser = null; user = '';
     const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
-    if (client && client.auth) client.auth.signOut().catch(() => {});
+    if (client && client.auth) client.auth.signOut({ scope: 'local' }).catch(() => {});
   }
+  if (!opts.keepAuthNotice) { authNotice = ''; authNoticeTone = 'error'; }
+  if (r !== 'reset-password') passwordRecoveryReady = false;
   const required = { flow: 'customer', catalog: 'agent', admin: 'admin' }[r];
   if (required && !currentUser) {
-    r = required === 'agent' ? 'agent-login' : required === 'admin' ? 'admin-login' : 'login';
+    r = loginRouteForRole(required);
   } else if (required && currentUser?.role !== required) {
     r = routeForRole(currentUser.role);
   } else if (!opts.keepNotice) {
@@ -388,10 +429,12 @@ function render() {
     navigate(routeForRole(authUser.role));
   };
   let view;
-  if (isLoginRoute(route)) {
-    view = element(LoginPage, { loginRole: LOGIN_ROLES[route], onLogin: handleAuth, onSelectRole: (role) => navigate(role === 'agent' ? 'agent-login' : role === 'admin' ? 'admin-login' : 'login'), onBackPublic: () => navigate('landing') });
+  if (route === 'reset-password') {
+    view = element(ResetPasswordPage, { available: passwordRecoveryReady, onBack: () => navigate('login', { signOut: true }) });
+  } else if (isLoginRoute(route)) {
+    view = element(LoginPage, { loginRole: LOGIN_ROLES[route], notice: authNotice, noticeTone: authNoticeTone, onLogin: handleAuth, onSelectRole: (role) => navigate(loginRouteForRole(role)), onBackPublic: () => navigate('landing') });
   } else if (route === 'admin' && currentUser?.role === 'admin') {
-    view = element(AdminPortal, { currentUser, onLogout: logout, onOpenPublic: () => navigate('landing') });
+    view = element(HavenAdminPortal, { currentUser, onLogout: logout, onOpenPublic: () => navigate('landing') });
   } else if (route === 'catalog' && currentUser?.role === 'agent') {
     view = element(CatalogPage, { agentName: user, currentUser, onLogout: logout, onOpenPublic: () => navigate('landing') });
   } else if (route === 'flow' && currentUser?.role === 'customer') {
@@ -636,6 +679,7 @@ const LoginPage = (() => {
     const [loading, setLoading] = useState(false);
     async function handleReset(e) {
       e.preventDefault(); setErr("");
+      if (loading) return;
       if (!isValidEmail(email)) { setErr("Please enter a valid email address."); return; }
       setLoading(true);
       try {
@@ -670,6 +714,7 @@ const LoginPage = (() => {
     const [loading, setLoading] = useState(false);
     async function handleRegister(e) {
       e.preventDefault(); setErr(""); setInfo("");
+      if (loading || loginInFlight) return;
       if (!fullName.trim()) { setErr("Please enter your full name."); return; }
       if (!isValidEmail(email)) { setErr("Please enter a valid email address."); return; }
       if (password.length < 6) { setErr("Password must be at least 6 characters."); return; }
@@ -683,7 +728,10 @@ const LoginPage = (() => {
         }
         setLoading(false);
         setInfo("Account created! Please check your email to confirm your address before signing in.");
-      } catch (ex) { setLoading(false); setErr(ex.message || "Registration failed."); }
+      } catch (ex) {
+        try { await reqClient().auth.signOut({ scope: 'local' }); } catch {}
+        setLoading(false); setErr(ex.message || "Registration failed.");
+      }
     }
     return element("div", { className: "fixed inset-0 z-50 flex items-center justify-center p-4", style: { background: "rgba(0,0,0,0.75)", backdropFilter: "blur(6px)" }, onClick: (e) => e.target === e.currentTarget && onClose() },
       element("div", { className: "w-full max-w-sm rounded-2xl overflow-hidden border", style: { background: "#111111", borderColor: "#2a2418" } },
@@ -704,12 +752,12 @@ const LoginPage = (() => {
           element("div", null,
             element("label", { className: "block text-xs mb-1", style: { color: "#7a6e58" } }, "Password (min 6 characters)"),
             element("input", { type: "password", placeholder: "\u2022\u2022\u2022\u2022\u2022\u2022", value: password, onChange: (e) => setPassword(e.target.value), className: "w-full px-3 py-2.5 rounded text-sm border outline-none", style: { borderColor: "#2a2418", background: "#1a1a1a", color: "#f0e6c8" } })),
-          element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#a08050", background: "#1a1500", border: "1px solid #2a2418" } }, "New accounts are registered as Customer. Agent access is granted by an administrator in Supabase."),
+          element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#a08050", background: "#1a1500", border: "1px solid #2a2418" } }, "New accounts are registered as Customer. Staff access is assigned by an authorized administrator."),
           err && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, err),
           element("button", { type: "submit", disabled: loading, className: "w-full py-2.5 rounded text-sm font-semibold mt-1", style: { background: "#c9a96e", color: "#0a0a0a" } }, loading ? "Creating account\u2026" : "Register & Sign In"))));
   }
 
-  function LoginPage({ loginRole, onLogin, onSelectRole, onBackPublic }) {
+  function LoginPage({ loginRole, notice, noticeTone, onLogin, onSelectRole, onBackPublic }) {
     const roleLabel = ROLE_LABELS[loginRole];
     const isCustomer = loginRole === 'customer';
     const [email, setEmail] = useState("");
@@ -728,6 +776,7 @@ const LoginPage = (() => {
     const slide = HERO_SLIDES[slideIdx];
 
     async function handleOAuth(provider) {
+      if (loading || loginInFlight) return;
       setError("");
       const providerName = provider === "google" ? "Google" : "LinkedIn";
       try {
@@ -759,30 +808,21 @@ const LoginPage = (() => {
       if (!cleanEmail || !password) { setError("Please enter your email and password."); return; }
       if (!isValidEmail(cleanEmail)) { setError("Please enter a valid email address."); return; }
       if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
-      if (loading) return;
+      if (loading || loginInFlight) return;
       setLoading(true);
       const attemptedRoute = route;
       try {
-        const client = reqClient();
-        const { data, error: authErr } = await client.auth.signInWithPassword({ email: cleanEmail, password });
-        if (authErr || !data?.user) { setLoading(false); setError(authErr?.message || "Invalid email or password."); return; }
-        const profile = await HAVEN_API.getProfileForUser(data.user);
-        if (route !== attemptedRoute || profile.role !== loginRole) {
-          await client.auth.signOut();
-          setLoading(false);
-          if (route === attemptedRoute) setError("This account is not authorized for the " + roleLabel + " portal. Use your assigned portal or contact the administrator.");
-          return;
-        }
+        const profile = await HAVEN_AUTH.signInForRole(cleanEmail, password, loginRole);
+        if (route !== attemptedRoute) return;
         setLoading(false); onLogin(profile);
       } catch (ex) {
-        try { await reqClient().auth.signOut(); } catch {}
-        setLoading(false); setError(ex.message || "Authentication failed.");
+        if (route === attemptedRoute) { setLoading(false); setError(ex.message || "Authentication failed."); }
       }
     }
 
     return element(fragment, null,
       showForgot && element(ForgotPasswordModal, { onClose: () => setShowForgot(false) }),
-      isCustomer && showRegister && element(RegisterModal, { onSuccess: (u) => { setShowRegister(false); if (u.role === 'customer') onLogin(u); else { reqClient().auth.signOut().catch(() => {}); setError("This account is not a customer account."); } }, onClose: () => setShowRegister(false) }),
+      isCustomer && showRegister && element(RegisterModal, { onSuccess: (u) => { setShowRegister(false); if (u.role === 'customer') onLogin(u); else { reqClient().auth.signOut({ scope: 'local' }).catch(() => {}); setError("This account is not a customer account."); } }, onClose: () => setShowRegister(false) }),
       element("div", { className: "min-h-screen flex" },
         element("div", { className: "hidden lg:flex flex-col justify-between w-[52%] relative overflow-hidden", style: { background: "#0a0a0a" } },
           HERO_SLIDES.map((s, i) => element("img", { key: s.img, src: s.img, alt: s.title, className: "absolute inset-0 w-full h-full object-cover transition-opacity duration-1000", style: { opacity: i === slideIdx ? 0.45 : 0 } })),
@@ -804,27 +844,28 @@ const LoginPage = (() => {
             element("p", { className: "text-xs font-medium tracking-widest uppercase mb-2", style: { color: "#c9a96e" } }, "HAVEN " + roleLabel + " Portal"),
             element("h1", { style: { fontFamily: "'DM Serif Display', serif", color: "#f0e6c8", fontSize: 28, fontWeight: 300 } }, roleLabel + " Login"),
             element("p", { className: "text-sm mb-5 mt-1", style: { color: "#a09080" } }, isCustomer ? "Sign in to browse, reserve and track properties." : "Restricted access. Sign in with your assigned " + roleLabel.toLowerCase() + " account."),
+            notice && element("p", { role: noticeTone === 'success' ? 'status' : 'alert', className: "text-xs px-3 py-2 rounded mb-4", style: { color: noticeTone === 'success' ? '#6fcf97' : '#f87171', background: '#151515', border: '1px solid #3a3020' } }, notice),
             element("div", { className: "flex flex-wrap gap-2 mb-6", "aria-label": "Select login portal" },
               Object.entries(ROLE_LABELS).map(([role, label]) => element("button", { key: role, type: "button", disabled: loading, "aria-pressed": role === loginRole ? "true" : "false", onClick: () => { if (role !== loginRole) onSelectRole(role); }, className: "px-3 py-2 rounded text-xs font-semibold border", style: { borderColor: "#c9a96e", color: role === loginRole ? "#0a0a0a" : "#f0e6c8", background: role === loginRole ? "#c9a96e" : "#111111" } }, label))),
             isCustomer && element("div", { className: "flex gap-3 mb-6" },
-              element("button", { type: "button", onClick: () => handleOAuth("google"), className: "flex-1 flex items-center justify-center gap-2 py-2.5 rounded text-sm font-medium border", style: { borderColor: "#2a2418", color: "#f0e6c8", background: "#111111" } }, "Google"),
-              element("button", { type: "button", onClick: () => handleOAuth("linkedin_oidc"), className: "flex-1 flex items-center justify-center gap-2 py-2.5 rounded text-sm font-medium border", style: { borderColor: "#2a2418", color: "#f0e6c8", background: "#111111" } }, "LinkedIn")),
+              element("button", { type: "button", disabled: loading, onClick: () => handleOAuth("google"), className: "flex-1 flex items-center justify-center gap-2 py-2.5 rounded text-sm font-medium border", style: { borderColor: "#2a2418", color: "#f0e6c8", background: "#111111" } }, "Google"),
+              element("button", { type: "button", disabled: loading, onClick: () => handleOAuth("linkedin_oidc"), className: "flex-1 flex items-center justify-center gap-2 py-2.5 rounded text-sm font-medium border", style: { borderColor: "#2a2418", color: "#f0e6c8", background: "#111111" } }, "LinkedIn")),
             isCustomer && element("div", { className: "flex items-center gap-3 mb-6" },
               element("div", { className: "flex-1 h-px", style: { background: "#2a2418" } }),
               element("span", { className: "text-xs", style: { color: "#5a5248" } }, "or continue with email"),
               element("div", { className: "flex-1 h-px", style: { background: "#2a2418" } })),
             element("form", { onSubmit: handleSubmit, className: "flex flex-col gap-4" },
               element("div", null,
-                element("label", { className: "block text-xs font-medium mb-1.5", style: { color: "#f0e6c8" } }, "Email address"),
-                element("input", { type: "email", value: email, onChange: (e) => setEmail(e.target.value), placeholder: "you@haven.com.ph", className: "w-full px-4 py-3 rounded text-sm outline-none border", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } })),
+                element("label", { htmlFor: 'login-email', className: "block text-xs font-medium mb-1.5", style: { color: "#f0e6c8" } }, "Email address"),
+                element("input", { id: 'login-email', name: 'email', autoComplete: 'username', disabled: loading, type: "email", value: email, onChange: (e) => setEmail(e.target.value), placeholder: "you@haven.com.ph", className: "w-full px-4 py-3 rounded text-sm outline-none border", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } })),
               element("div", null,
                 element("div", { className: "flex justify-between items-center mb-1.5" },
-                  element("label", { className: "text-xs font-medium", style: { color: "#f0e6c8" } }, "Password"),
+                  element("label", { htmlFor: 'login-password', className: "text-xs font-medium", style: { color: "#f0e6c8" } }, "Password"),
                   element("button", { type: "button", onClick: () => setShowForgot(true), className: "text-xs hover:underline", style: { color: "#c9a96e" } }, "Forgot password?")),
                 element("div", { className: "relative" },
-                  element("input", { type: showPass ? "text" : "password", value: password, onChange: (e) => setPassword(e.target.value), placeholder: "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", className: "w-full px-4 py-3 rounded text-sm outline-none border pr-14", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } }),
+                  element("input", { id: 'login-password', name: 'password', autoComplete: 'current-password', disabled: loading, type: showPass ? "text" : "password", value: password, onChange: (e) => setPassword(e.target.value), placeholder: "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", className: "w-full px-4 py-3 rounded text-sm outline-none border pr-14", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } }),
                   element("button", { type: "button", onClick: () => setShowPass(!showPass), className: "absolute right-3 top-1/2 -translate-y-1/2 text-xs", style: { color: "#7a6e58" } }, showPass ? "Hide" : "Show"))),
-              error && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, error),
+              error && element("p", { role: 'alert', className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, error),
               element("button", { type: "submit", disabled: loading, className: "w-full py-3 rounded text-sm font-semibold mt-1", style: { background: loading ? "#a08050" : "#c9a96e", color: "#0a0a0a" } }, loading ? "Signing in\u2026" : "Sign in to " + roleLabel + " portal")),
             isCustomer ? element("p", { className: "text-xs text-center mt-6", style: { color: "#a09080" } },
               "New to HAVEN? ",
@@ -907,7 +948,7 @@ function PropertyModal({ property: p, mode, onClose, onRequireAuth, onProceedPor
 }
 
 // ─── Agent Portal (Catalog, Property CRUD, Messages, Reservations/Viewings, Analytics) ───
-function CatalogPage({ agentName, currentUser, onLogout, onOpenPublic }) {
+function CatalogPage({ agentName, currentUser, onLogout, onOpenPublic, embedded = false, portalRole = 'agent', initialTab = 'Catalog' }) {
   const [properties, setProperties] = useState([]);
   const [inquiries, setInquiries] = useState([]);
   const [reservations, setReservations] = useState([]);
@@ -915,7 +956,7 @@ function CatalogPage({ agentName, currentUser, onLogout, onOpenPublic }) {
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState("Catalog");
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("All");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -945,7 +986,7 @@ function CatalogPage({ agentName, currentUser, onLogout, onOpenPublic }) {
       try {
         const vw = await HAVEN_API.fetchViewings();
         setViewings(vw);
-      } catch { setViewings([]); }
+      } catch (err) { setError('Viewing appointments could not be loaded. ' + (err?.message || 'Please try again.')); }
     } catch (err) {
       setError((err && err.message) || "Failed to load portal data from Supabase.");
     } finally {
@@ -969,6 +1010,7 @@ function CatalogPage({ agentName, currentUser, onLogout, onOpenPublic }) {
     finally { setBusyId(null); }
   }
   async function handleDeleteProperty(id) {
+    if (!window.confirm('Delete this property and its linked inquiries, reservations, and payment records? This cannot be undone.')) return;
     setError(""); setBusyId(`del-${id}`);
     try {
       await HAVEN_API.deleteProperty(id);
@@ -1024,14 +1066,14 @@ function CatalogPage({ agentName, currentUser, onLogout, onOpenPublic }) {
   const pendingRevenue = transactions.filter((t) => !t.verified && t.status !== 'rejected').reduce((s, t) => s + Number(t.total_revenue || 0), 0);
 
   return element("div", { className: "min-h-screen flex flex-col", style: { background: "#0a0a0a" } },
-    element("header", { className: "flex items-center justify-between px-6 py-4 border-b sticky top-0 z-20", style: { background: "#111111", borderColor: "#2a2418" } },
-      element(BrandMark, { subtitle: "Agent Portal" }),
+    !embedded && element("header", { className: "flex items-center justify-between px-6 py-4 border-b sticky top-0 z-20", style: { background: "#111111", borderColor: "#2a2418" } },
+      element(BrandMark, { subtitle: portalRole === 'admin' ? 'Admin Operations' : 'Agent Portal' }),
       element("nav", { className: "hidden lg:flex items-center gap-5 text-xs" },
         tabs.map((t) => element("button", { type: "button", key: t, onClick: () => setActiveTab(t), style: { color: activeTab === t ? "#c9a96e" : "#7a6e58", fontWeight: activeTab === t ? 600 : 400 } }, t))),
       element("div", { className: "flex items-center gap-3" },
         element("button", { type: "button", onClick: onOpenPublic, className: "text-xs px-3 py-1.5 rounded border", style: { borderColor: "#2a2418", color: "#a09080" } }, "Public Site"),
         element("button", { type: "button", onClick: onLogout, className: "text-xs px-3 py-1.5 rounded border", style: { borderColor: "#2a2418", color: "#c9a96e" } }, `Sign Out (${agentName.split(" ")[0]})`))),
-    element("div", { className: "flex lg:hidden gap-2 px-6 pt-4 overflow-x-auto" },
+    element("div", { className: embedded ? "flex flex-wrap gap-2 px-6 pt-4" : "flex lg:hidden gap-2 px-6 pt-4 overflow-x-auto", "aria-label": "Operations sections" },
       tabs.map((t) => element("button", { type: "button", key: t, onClick: () => setActiveTab(t), className: "px-3 py-1.5 rounded text-xs font-medium border flex-shrink-0", style: { borderColor: activeTab === t ? "#c9a96e" : "#2a2418", background: activeTab === t ? "#c9a96e" : "#111111", color: activeTab === t ? "#0a0a0a" : "#7a6e58" } }, t))),
     error && element("div", { className: "mx-6 mt-4 p-3 rounded border text-xs flex items-center justify-between gap-3", style: { background: "#2a1215", borderColor: "#63292d", color: "#f87171" } },
       element("span", null, error),
@@ -1742,73 +1784,156 @@ function RevenueComputation({ property, paymentData, modeData, reservationData, 
     element("button", { type: "button", onClick: onReset, className: "px-6 py-3 rounded text-sm font-semibold border", style: { borderColor: "#2a2418", color: "#c9a96e" } }, "\u2190 Browse More Properties"));
 }
 
-function AdminPortal({ currentUser, onLogout, onOpenPublic }) {
-  return element("div", { className: "min-h-screen", style: { background: "#0a0a0a", color: "#f0e6c8" } },
-    element("header", { className: "flex flex-wrap gap-3 items-center justify-between px-6 py-4 border-b", style: { borderColor: "#2a2418", background: "#111111" } },
-      element(BrandMark, { subtitle: "Admin Portal" }),
-      element("div", { className: "flex flex-wrap gap-2" },
-        element("button", { type: "button", onClick: onOpenPublic, className: "px-3 py-2 rounded text-xs border", style: { borderColor: "#c9a96e", color: "#c9a96e" } }, "Public Showcase"),
-        element("button", { type: "button", onClick: onLogout, className: "px-3 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Sign Out"))),
-    element("main", { className: "max-w-5xl mx-auto px-6 py-12" },
-      element("h1", { className: "text-2xl mb-3", style: { color: "#c9a96e", fontFamily: "'DM Serif Display', serif" } }, "Administrator Portal"),
-      element("div", { className: "p-6 rounded-lg border", style: { background: "#111111", borderColor: "#2a2418" } },
-        element("p", { className: "text-sm mb-2" }, "Signed in as " + currentUser.name),
-        element("p", { className: "text-xs mb-4", style: { color: "#a09080" } }, currentUser.email),
-        element("p", { className: "text-sm", style: { color: "#a09080" } }, "Administrator access is authenticated. Administrative management modules require separately configured database permissions."))));
+function ResetPasswordPage({ available, onBack }) {
+  const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  async function updatePassword(event) {
+    event.preventDefault();
+    if (loading || recoverySaving) return;
+    setError('');
+    if (!available || !passwordRecoveryReady) { setError('This reset link is invalid or expired. Request a new reset link.'); return; }
+    if (password.length < 8) { setError('Use at least 8 characters for your new password.'); return; }
+    if (password !== confirmation) { setError('The passwords do not match.'); return; }
+    const flowRevision = authFlowRevision;
+    setLoading(true); recoverySaving = true;
+    try {
+      const client = reqClient();
+      const { data, error: sessionError } = await client.auth.getUser();
+      if (sessionError || !data?.user) throw new Error('This reset link is invalid or expired. Request a new reset link.');
+      if (flowRevision !== authFlowRevision || !passwordRecoveryReady) throw new Error('Password update was cancelled. Open the reset link again.');
+      const { error: updateError } = await client.auth.updateUser({ password });
+      if (updateError) throw new Error(updateError.message || 'Your password could not be updated.');
+      passwordRecoveryReady = false;
+      currentUser = null; user = '';
+      const { error: signOutError } = await client.auth.signOut({ scope: 'local' });
+      if (signOutError) throw new Error('Your password was updated, but sign-out failed. Please sign out before continuing.');
+      authNotice = 'Password updated. Sign in with your new password.';
+      authNoticeTone = 'success';
+      navigate('login', { keepAuthNotice: true });
+    } catch (ex) {
+      setError(ex.message || 'Your password could not be updated.');
+    } finally {
+      recoverySaving = false; setLoading(false);
+    }
+  }
+  return element('main', { className: 'min-h-screen flex items-center justify-center p-6', style: { background: '#0a0a0a', color: '#f0e6c8' } },
+    element('section', { className: 'w-full max-w-sm rounded-lg border p-6', style: { background: '#111111', borderColor: '#2a2418' } },
+      element(BrandMark, { subtitle: 'Account Recovery' }),
+      element('h1', { className: 'text-2xl mt-6 mb-3', style: { fontFamily: "'DM Serif Display', serif", color: '#c9a96e' } }, 'Choose a new password'),
+      available ? element('form', { onSubmit: updatePassword, className: 'flex flex-col gap-4' },
+        element('p', { className: 'text-sm', style: { color: '#a09080' } }, 'Use at least 8 characters. You will sign in again after saving.'),
+        element('label', { htmlFor: 'recovery-password', className: 'text-sm' }, 'New password'),
+        element('input', { id: 'recovery-password', name: 'new-password', type: 'password', autoComplete: 'new-password', disabled: loading, value: password, onChange: e => setPassword(e.target.value), className: 'w-full px-3 py-3 rounded border', style: { background: '#1a1a1a', borderColor: '#2a2418', color: '#f0e6c8' } }),
+        element('label', { htmlFor: 'recovery-confirmation', className: 'text-sm' }, 'Confirm new password'),
+        element('input', { id: 'recovery-confirmation', name: 'confirm-password', type: 'password', autoComplete: 'new-password', disabled: loading, value: confirmation, onChange: e => setConfirmation(e.target.value), className: 'w-full px-3 py-3 rounded border', style: { background: '#1a1a1a', borderColor: '#2a2418', color: '#f0e6c8' } }),
+        error && element('p', { role: 'alert', className: 'text-sm', style: { color: '#f87171' } }, error),
+        element('button', { type: 'submit', disabled: loading, className: 'w-full px-3 py-3 rounded font-semibold', style: { background: '#c9a96e', color: '#0a0a0a' } }, loading ? 'Updating password…' : 'Update password'))
+      : element('p', { role: 'alert', className: 'text-sm mb-4', style: { color: '#f87171' } }, authNotice || 'This reset link is invalid or expired. Return to sign in and request a new reset link.'),
+      element('button', { type: 'button', disabled: loading, onClick: onBack, className: 'mt-6 text-sm', style: { color: '#c9a96e' } }, 'Back to Sign In')));
 }
 
-// ─── Auth Bootstrap ───────────────────────────────────────────────────────────
-(async function initHavenAuth() {
-  const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
-  if (!client) { authBooting = false; render(); return; }
+async function denyHavenSession(message, roleHint) {
+  ++authRevision;
+  currentUser = null; user = ''; passwordRecoveryReady = false;
+  authNotice = message || 'Your session could not be verified. Please sign in again.';
+  authNoticeTone = 'error';
+  if (route === 'reset-password') render();
+  else navigate(loginRouteForRole(roleHint), { keepAuthNotice: true });
+  try { await reqClient().auth.signOut({ scope: 'local' }); } catch {}
+}
+
+async function restoreHavenSession(session, options = {}) {
+  const revision = ++authRevision;
+  const flowRevision = authFlowRevision;
+  const roleHint = currentUser?.role || LOGIN_ROLES[route];
+  const isCurrent = () => revision === authRevision && flowRevision === authFlowRevision && !loginInFlight;
   try {
-    const { data } = await client.auth.getSession();
-    const session = data && data.session;
-    if (session && session.user) {
-      const profile = await HAVEN_API.getProfileForUser(session.user);
-      const selectedRole = LOGIN_ROLES[route];
-      if (selectedRole && profile.role !== selectedRole) {
-        await client.auth.signOut();
-      } else {
-        currentUser = profile;
-        user = profile.name;
-        route = routeForRole(profile.role);
-        syncPortalUrl(route);
-      }
+    const { data, error } = await reqClient().auth.getUser(session?.access_token);
+    if (!isCurrent()) return;
+    if (error || !data?.user || data.user.id !== session?.user?.id) throw new Error('Your session has expired. Please sign in again.');
+    if (route === 'reset-password') {
+      passwordRecoveryReady = true; currentUser = null; user = ''; authNotice = '';
+      syncPortalUrl(route); render(); return;
     }
-  } catch {
-    currentUser = null; user = '';
-    if (!isLoginRoute(route)) route = 'landing';
-  } finally {
-    authBooting = false;
+    const profile = await HAVEN_API.getProfileForUser(data.user);
+    if (!isCurrent()) return;
+    const selectedRole = LOGIN_ROLES[route];
+    if (selectedRole && profile.role !== selectedRole) throw new Error('This account is not authorized for the ' + ROLE_LABELS[selectedRole] + ' portal. Use your assigned portal.');
+    currentUser = profile; user = profile.name;
+    if (options.initial || isProtectedRoute(route)) {
+      const target = routeForRole(profile.role);
+      if (route !== target) { navigate(target); return; }
+    }
     render();
+  } catch (error) {
+    if (isCurrent()) await denyHavenSession(error.message, roleHint);
+  }
+}
+
+// Subscribe before reading the initial session so recovery events are not missed.
+// Auth callbacks stay synchronous; network work happens after the callback returns.
+(async function initHavenAuth() {
+  render();
+  const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
+  if (!client) {
+    authBooting = false; authNotice = 'Authentication is temporarily unavailable. Please try again later.';
+    render(); return;
   }
   client.auth.onAuthStateChange((event, session) => {
-    const revision = ++authRevision;
-    if (event === 'SIGNED_OUT' || !session || !session.user) {
-      currentUser = null; user = '';
-      if (route === 'flow' || route === 'catalog' || route === 'admin') {
-        navigate('landing');
-      } else {
-        render();
-      }
+    if (event === 'PASSWORD_RECOVERY' && session?.user) {
+      ++authRevision; ++authFlowRevision;
+      currentUser = null; user = ''; passwordRecoveryReady = false;
+      route = 'reset-password'; syncPortalUrl(route);
+      if (!authBooting) setTimeout(() => { restoreHavenSession(session); }, 0);
       return;
     }
-    // The login form validates the assigned database role before opening a portal.
-    if (isLoginRoute(route)) return;
-    if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
-      setTimeout(async () => {
-        try {
-          const profile = await HAVEN_API.getProfileForUser(session.user);
-          if (revision !== authRevision || isLoginRoute(route)) return;
-          currentUser = profile; user = profile.name;
-          if (route === 'landing' || route === 'flow' || route === 'catalog' || route === 'admin') {
-            const target = routeForRole(profile.role);
-            if (route !== target) { navigate(target); return; }
-          }
-          render();
-        } catch {}
+    if (event === 'SIGNED_OUT') {
+      const previousRole = currentUser?.role;
+      ++authRevision; ++authFlowRevision;
+      currentUser = null; user = ''; passwordRecoveryReady = false;
+      if (isProtectedRoute(route)) {
+        authNotice = 'Your session has ended. Please sign in again.';
+        authNoticeTone = 'error';
+        navigate(loginRouteForRole(previousRole), { keepAuthNotice: true });
+      } else render();
+      return;
+    }
+    if (authBooting || loginInFlight || recoverySaving || isLoginRoute(route)) return;
+    if (['SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED'].includes(event)) {
+      if (!session?.user) { setTimeout(() => denyHavenSession('Your session has expired. Please sign in again.', currentUser?.role), 0); return; }
+      const revision = authRevision, flowRevision = authFlowRevision;
+      setTimeout(() => {
+        if (revision === authRevision && flowRevision === authFlowRevision) restoreHavenSession(session);
       }, 0);
     }
   });
+  const initialRevision = authRevision;
+  try {
+    const { data, error } = await client.auth.getSession();
+    if (authRevision !== initialRevision && route !== 'reset-password') return;
+    if (error) throw new Error('Your session could not be loaded. Please sign in again.');
+    if (data?.session?.user) await restoreHavenSession(data.session, { initial: true });
+    else if (route === 'reset-password') authNotice = 'This reset link is invalid or expired. Return to sign in and request a new reset link.';
+  } catch (error) {
+    await denyHavenSession(error.message, LOGIN_ROLES[route]);
+  } finally {
+    authBooting = false; render();
+  }
+  let checkingSession = false;
+  window.addEventListener('focus', async () => {
+    if (checkingSession || authBooting || loginInFlight || recoverySaving || !currentUser || !isProtectedRoute(route)) return;
+    checkingSession = true;
+    const revision = authRevision, flowRevision = authFlowRevision;
+    try {
+      const { data, error } = await client.auth.getSession();
+      if (revision !== authRevision || flowRevision !== authFlowRevision) return;
+      if (error || !data?.session?.user) await denyHavenSession('Your session has expired. Please sign in again.', currentUser?.role);
+      else await restoreHavenSession(data.session);
+    } catch {
+      if (revision === authRevision && flowRevision === authFlowRevision) await denyHavenSession('Your session could not be verified. Please sign in again.', currentUser?.role);
+    } finally { checkingSession = false; }
+  });
 })();
+
