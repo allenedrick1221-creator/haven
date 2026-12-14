@@ -172,7 +172,6 @@ const HAVEN_EXT_API = {
       .update({
         reschedule_requested_at: newIso,
         reschedule_reason: (reason || '').trim(),
-        status: 'scheduled',
       })
       .eq('id', appointmentId)
       .select()

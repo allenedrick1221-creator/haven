@@ -6,10 +6,12 @@ const DEFAULT_SUPABASE_ANON = 'sb_publishable_wdVj0jZEEaSqnp9oJWK-Yg_aFKLgpoC';
 const ALLOWED_EVENTS = new Set([
   'booking_acknowledgement',
   'confirmation',
+  'reschedule_requested',
   'rescheduling',
   'cancellation',
   'reminder',
 ]);
+const PENDING_STALE_MS = 60 * 1000;
 
 function formatManila(iso) {
   const d = new Date(iso);
@@ -23,6 +25,7 @@ function formatManila(iso) {
 
 function buildMessage(appt, eventType) {
   const when = formatManila(appt.scheduled_at);
+  const reqWhen = appt.reschedule_requested_at ? formatManila(appt.reschedule_requested_at) : null;
   const labels = {
     booking_acknowledgement: {
       subject: `HAVEN Viewing Request Received — ${appt.property_title}`,
@@ -31,6 +34,10 @@ function buildMessage(appt, eventType) {
     confirmation: {
       subject: `HAVEN Viewing Confirmed — ${appt.property_title}`,
       text: `Hello ${appt.client_name}, your viewing for ${appt.property_title} with Agent ${appt.agent_name} on ${when} is confirmed.`,
+    },
+    reschedule_requested: {
+      subject: `HAVEN Reschedule Request Received — ${appt.property_title}`,
+      text: `Hello ${appt.client_name}, we received your reschedule request for ${appt.property_title} (currently ${when}) to ${reqWhen || 'a new time'}. Awaiting agent approval.`,
     },
     rescheduling: {
       subject: `HAVEN Viewing Rescheduled — ${appt.property_title}`,
@@ -51,10 +58,23 @@ function buildMessage(appt, eventType) {
 function validateEventMatchesState(appt, eventType) {
   if (eventType === 'booking_acknowledgement') return appt.status === 'scheduled' || appt.status === 'confirmed';
   if (eventType === 'confirmation') return appt.status === 'confirmed';
+  if (eventType === 'reschedule_requested') {
+    return (appt.status === 'scheduled' || appt.status === 'confirmed') && Boolean(appt.reschedule_requested_at);
+  }
+  if (eventType === 'rescheduling') {
+    return (appt.status === 'scheduled' || appt.status === 'confirmed') && !appt.reschedule_requested_at;
+  }
   if (eventType === 'cancellation') return appt.status === 'cancelled';
-  if (eventType === 'rescheduling') return appt.status === 'scheduled' || appt.status === 'confirmed';
   if (eventType === 'reminder') return appt.status === 'scheduled' || appt.status === 'confirmed';
   return false;
+}
+
+function isValidEmailRecipient(v) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim());
+}
+
+function isValidPhoneRecipient(v) {
+  return /^\+?[0-9\s\-()]{7,20}$/.test(String(v || '').trim());
 }
 
 async function sbFetch(url, key, path, options = {}) {
@@ -137,7 +157,7 @@ module.exports = async function handler(req, res) {
     return;
   }
 
-  const { appointment_id: appointmentId, event_type: eventType } = req.body || {};
+  const { appointment_id: appointmentId, event_type: eventType, reconcile_action: reconcileAction } = req.body || {};
   if (!appointmentId || !ALLOWED_EVENTS.has(eventType)) {
     res.status(400).json({ error: 'Valid appointment_id and event_type are required' });
     return;
@@ -183,10 +203,15 @@ module.exports = async function handler(req, res) {
   const role = profile?.role;
   const isAdmin = role === 'admin';
   const isAssignedAgent = role === 'agent' && appt.agent_id === user.id;
-  const isOwnerCustomer = appt.user_id === user.id && ['booking_acknowledgement', 'rescheduling', 'cancellation'].includes(eventType);
+  const isOwnerCustomer = appt.user_id === user.id && ['booking_acknowledgement', 'reschedule_requested', 'cancellation'].includes(eventType);
 
   if (!isAdmin && !isAssignedAgent && !isOwnerCustomer) {
     res.status(403).json({ error: 'Not authorized to trigger this notification for the appointment' });
+    return;
+  }
+
+  if (reconcileAction && !isAdmin) {
+    res.status(403).json({ error: 'Only an administrator can reconcile interrupted notifications.' });
     return;
   }
 
@@ -196,11 +221,13 @@ module.exports = async function handler(req, res) {
   }
 
   const msg = buildMessage(appt, eventType);
-  const reschedPart = eventType === 'rescheduling' ? `:${appt.reschedule_requested_at || ''}` : '';
+  const reschedPart = eventType === 'reschedule_requested' ? `:${appt.reschedule_requested_at || ''}` : '';
   const baseKey = `${appt.id}:${eventType}:${appt.scheduled_at}:${appt.status}${reschedPart}`;
 
-  async function processChannel(channel, recipient, senderFn) {
+  async function processChannel(channel, rawRecipient, validRecipient, senderFn) {
     const idempotencyKey = `${baseKey}:${channel}`;
+    const recipient = String(rawRecipient || '').trim();
+    const nowIso = new Date().toISOString();
 
     // Step 1: Atomically claim delivery slot by inserting 'pending'
     const insertRes = await sbFetch(supabaseUrl, serviceKey, '/rest/v1/notification_logs', {
@@ -210,17 +237,18 @@ module.exports = async function handler(req, res) {
         appointment_id: appt.id,
         event_type: eventType,
         channel,
-        recipient: recipient || '',
+        recipient,
         status: 'pending',
+        attempt_count: 1,
         provider: '',
         idempotency_key: idempotencyKey,
+        updated_at: nowIso,
       }),
     });
 
     let claimedRow = Array.isArray(insertRes.data) ? insertRes.data[0] : null;
 
     if (!insertRes.ok) {
-      // Unique constraint conflict -> inspect existing row
       const existingRes = await sbFetch(
         supabaseUrl,
         serviceKey,
@@ -234,32 +262,80 @@ module.exports = async function handler(req, res) {
         return { ...existing, deduplicated: true };
       }
       if (existing.status === 'pending') {
-        return { ...existing, deduplicated: true, in_flight: true };
-      }
-      // Retry failed or skipped atomically via conditional status update
-      const retryClaim = await sbFetch(
-        supabaseUrl,
-        serviceKey,
-        `/rest/v1/notification_logs?id=eq.${encodeURIComponent(existing.id)}&status=in.(failed,skipped)`,
-        {
-          method: 'PATCH',
-          headers: { Prefer: 'return=representation' },
-          body: JSON.stringify({ status: 'pending', error_message: null, recipient: recipient || '' }),
+        const ageMs = Date.now() - new Date(existing.updated_at || existing.created_at).getTime();
+        if (!Number.isFinite(ageMs) || ageMs < PENDING_STALE_MS) {
+          return { ...existing, deduplicated: true, in_flight: true };
         }
-      );
-      if (!retryClaim.ok) {
-        throw new Error(`Failed to claim retry lock for ${channel}`);
+        // Stale pending row from interrupted process or failed final log write:
+        // Move to 'needs_reconciliation' WITHOUT blindly resending!
+        const stalePatch = await sbFetch(
+          supabaseUrl,
+          serviceKey,
+          `/rest/v1/notification_logs?id=eq.${encodeURIComponent(existing.id)}&status=eq.pending`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              status: 'needs_reconciliation',
+              error_message: 'Previous delivery attempt did not finish; provider outcome unknown. Reconcile before retrying.',
+              updated_at: nowIso,
+            }),
+          }
+        );
+        const reconciled = Array.isArray(stalePatch.data) ? stalePatch.data[0] : existing;
+        return { ...reconciled, reconciliation_required: true };
       }
-      claimedRow = Array.isArray(retryClaim.data) ? retryClaim.data[0] : null;
-      if (!claimedRow) {
-        return { ...existing, deduplicated: true, in_flight: true };
+      if (existing.status === 'needs_reconciliation') {
+        if (!isAdmin || reconcileAction !== 'retry') {
+          return { ...existing, reconciliation_required: true };
+        }
+        const adminClaim = await sbFetch(
+          supabaseUrl,
+          serviceKey,
+          `/rest/v1/notification_logs?id=eq.${encodeURIComponent(existing.id)}&status=eq.needs_reconciliation`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              status: 'pending',
+              attempt_count: Number(existing.attempt_count || 1) + 1,
+              error_message: null,
+              recipient,
+              updated_at: nowIso,
+            }),
+          }
+        );
+        if (!adminClaim.ok) throw new Error(`Failed to claim admin reconciliation retry for ${channel}`);
+        claimedRow = Array.isArray(adminClaim.data) ? adminClaim.data[0] : null;
+        if (!claimedRow) return { ...existing, reconciliation_required: true };
+      } else {
+        // Safe retry for 'failed' or 'skipped'
+        const retryClaim = await sbFetch(
+          supabaseUrl,
+          serviceKey,
+          `/rest/v1/notification_logs?id=eq.${encodeURIComponent(existing.id)}&status=in.(failed,skipped)`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({
+              status: 'pending',
+              attempt_count: Number(existing.attempt_count || 1) + 1,
+              error_message: null,
+              recipient,
+              updated_at: nowIso,
+            }),
+          }
+        );
+        if (!retryClaim.ok) throw new Error(`Failed to claim retry lock for ${channel}`);
+        claimedRow = Array.isArray(retryClaim.data) ? retryClaim.data[0] : null;
+        if (!claimedRow) return { ...existing, deduplicated: true, in_flight: true };
       }
     }
 
-    // Step 2: Deliver via provider
-    const result = recipient
+    // Step 2: Validate recipient & deliver via provider
+    const result = validRecipient
       ? await senderFn()
-      : { status: 'skipped', provider: channel, error: `Missing recipient ${channel}` };
+      : { status: 'skipped', provider: channel, error: `Invalid or missing recipient ${channel}` };
 
     // Step 3: Persist final outcome explicitly
     const updateRes = await sbFetch(
@@ -274,6 +350,7 @@ module.exports = async function handler(req, res) {
           provider: result.provider || '',
           provider_message_id: result.provider_message_id || null,
           error_message: result.error || null,
+          updated_at: new Date().toISOString(),
         }),
       }
     );
@@ -287,8 +364,8 @@ module.exports = async function handler(req, res) {
 
   try {
     const [emailResult, smsResult] = await Promise.all([
-      processChannel('email', appt.client_email, () => sendEmail({ to: appt.client_email, subject: msg.subject, text: msg.text })),
-      processChannel('sms', appt.client_phone, () => sendSms({ to: appt.client_phone, text: msg.text })),
+      processChannel('email', appt.client_email, isValidEmailRecipient(appt.client_email), () => sendEmail({ to: appt.client_email, subject: msg.subject, text: msg.text })),
+      processChannel('sms', appt.client_phone, isValidPhoneRecipient(appt.client_phone), () => sendSms({ to: appt.client_phone, text: msg.text })),
     ]);
 
     res.status(200).json({

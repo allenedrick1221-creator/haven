@@ -1691,7 +1691,7 @@ function CustomerViewingsTab({ properties, viewings, agents, selectedAgent, myRe
     setSaving(true); setErr("");
     try {
       await HAVEN_EXT_API.requestReschedule(reschedAppt.id, iso, reschedReason);
-      await HAVEN_EXT_API.triggerNotification(reschedAppt.id, 'rescheduling');
+      await HAVEN_EXT_API.triggerNotification(reschedAppt.id, 'reschedule_requested');
       setReschedAppt(null); setReschedTime(""); setReschedReason("");
       await onReload();
     } catch (ex) { setErr(ex.message || "Could not request reschedule."); }

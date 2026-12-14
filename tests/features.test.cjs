@@ -262,6 +262,41 @@ test('notification endpoint validates event_type, state, permissions, deduplicat
     const resLogErr = makeRes();
     await notifyHandler({ method: 'POST', headers: { authorization: 'Bearer tok' }, body: { appointment_id: 10, event_type: 'cancellation' } }, resLogErr);
     assert.equal(resLogErr.statusCode, 500);
+
+    // Stale pending row (process crash / failed final log write) moves to needs_reconciliation WITHOUT blindly resending!
+    failLogUpdate = false;
+    const staleRow = logs.find(l => l.event_type === 'cancellation' && l.channel === 'email');
+    staleRow.updated_at = new Date(Date.now() - 120 * 1000).toISOString();
+    const callsBeforeReconcile = resendCalls;
+    const resStale = makeRes();
+    await notifyHandler({ method: 'POST', headers: { authorization: 'Bearer tok' }, body: { appointment_id: 10, event_type: 'cancellation' } }, resStale);
+    assert.equal(resStale.statusCode, 200);
+    assert.equal(resStale.body.email.status, 'needs_reconciliation');
+    assert.equal(resStale.body.email.reconciliation_required, true);
+    assert.equal(resendCalls, callsBeforeReconcile);
+
+    // Non-admin cannot reconcile-retry; Admin can explicitly reconcile-retry
+    const resAgentReconcile = makeRes();
+    await notifyHandler({ method: 'POST', headers: { authorization: 'Bearer tok' }, body: { appointment_id: 10, event_type: 'cancellation', reconcile_action: 'retry' } }, resAgentReconcile);
+    assert.equal(resAgentReconcile.statusCode, 403);
+
+    callerId = profiles.admin.id;
+    callerRole = 'admin';
+    const resAdminReconcile = makeRes();
+    await notifyHandler({ method: 'POST', headers: { authorization: 'Bearer tok' }, body: { appointment_id: 10, event_type: 'cancellation', reconcile_action: 'retry' } }, resAdminReconcile);
+    assert.equal(resAdminReconcile.statusCode, 200);
+    assert.equal(resAdminReconcile.body.email.status, 'sent');
+    assert.equal(resendCalls, callsBeforeReconcile + 1);
+
+    // Reschedule request distinction: requires reschedule_requested_at and preserves existing status
+    currentAppt.status = 'confirmed';
+    currentAppt.reschedule_requested_at = '2026-12-21T03:00:00Z';
+    callerId = profiles.customer.id;
+    callerRole = 'customer';
+    const resReqResched = makeRes();
+    await notifyHandler({ method: 'POST', headers: { authorization: 'Bearer tok' }, body: { appointment_id: 10, event_type: 'reschedule_requested' } }, resReqResched);
+    assert.equal(resReqResched.statusCode, 200);
+    assert.equal(resReqResched.body.email.status, 'sent');
   } finally {
     global.fetch = origFetch;
     process.env = origEnv;

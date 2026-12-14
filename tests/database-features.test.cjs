@@ -32,6 +32,24 @@ async function createHavenDb() {
       if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
       if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin bypassrls; end if;
     end $$;
+    create schema if not exists storage;
+    create table if not exists storage.buckets (
+      id text primary key,
+      name text not null,
+      public boolean not null default false,
+      file_size_limit bigint,
+      allowed_mime_types text[]
+    );
+    create table if not exists storage.objects (
+      id uuid primary key default gen_random_uuid(),
+      bucket_id text not null references storage.buckets(id),
+      name text not null,
+      owner uuid
+    );
+    alter table storage.objects enable row level security;
+    grant usage on schema storage to anon, authenticated;
+    grant select on storage.objects to anon, authenticated;
+    grant insert, update, delete on storage.objects to authenticated;
     grant usage on schema public to anon, authenticated;
   `);
 
@@ -141,7 +159,7 @@ test('appointment authorization, scheduling validation, rating eligibility, and 
     // Agent 1 sets availability window
     await asRole(db, 'authenticated', ag1Id, () => db.query(`
       insert into public.agent_availability (agent_id, slot_start, slot_end, is_available)
-      values ($1, now() + interval '1 day', now() + interval '1 day 3 hours', true)
+      values ($1, now() + interval '1 day', now() + interval '1 day 4 hours', true)
     `, [ag1Id]));
 
     // Customer cannot insert status='completed'
@@ -215,6 +233,45 @@ test('appointment authorization, scheduling validation, rating eligibility, and 
     const ag1Summary = agList.rows[0].agents.find(a => a.id === ag1Id);
     assert.equal(Number(ag1Summary.avg_rating), 5);
     assert.equal(Number(ag1Summary.review_count), 1);
+
+    // Confirmed-appointment rescheduling regression:
+    // Customer books a second appointment, Agent confirms it, Customer requests reschedule preserving status='confirmed'
+    const ins2 = await asRole(db, 'authenticated', custId, () => db.query(`
+      insert into public.viewing_appointments (user_id, property_id, property_title, agent_id, agent_name, client_name, client_email, client_phone, scheduled_at)
+      values ($1, 1, 'The Meridian Penthouse', $2, 'Agent Alpha', 'Cust One', 'cust@example.invalid', '0917', now() + interval '1 day 2 hours')
+      returning id
+    `, [custId, ag1Id]));
+    const appt2Id = ins2.rows[0].id;
+    await asRole(db, 'authenticated', ag1Id, () => db.query("update public.viewing_appointments set status = 'confirmed' where id = $1", [appt2Id]));
+    await asRole(db, 'authenticated', custId, () => db.query(
+      "update public.viewing_appointments set reschedule_requested_at = now() + interval '1 day 2 hours 30 minutes', reschedule_reason = 'Flight delay' where id = $1",
+      [appt2Id]
+    ));
+    const afterReq = await asRole(db, 'authenticated', custId, () => db.query('select status, reschedule_requested_at from public.viewing_appointments where id = $1', [appt2Id]));
+    assert.equal(afterReq.rows[0].status, 'confirmed');
+    assert.ok(afterReq.rows[0].reschedule_requested_at);
+
+    // Notification logs RLS: booking customer, assigned agent, and admin can read; unassigned agent ag2 cannot
+    await db.query(`
+      insert into public.notification_logs (appointment_id, event_type, channel, recipient, status, idempotency_key)
+      values ($1, 'reschedule_requested', 'email', 'cust@example.invalid', 'sent', 'test-key-1')
+    `, [appt2Id]);
+    const logCust = await asRole(db, 'authenticated', custId, () => db.query('select * from public.notification_logs where appointment_id = $1', [appt2Id]));
+    const logAg1 = await asRole(db, 'authenticated', ag1Id, () => db.query('select * from public.notification_logs where appointment_id = $1', [appt2Id]));
+    const logAg2 = await asRole(db, 'authenticated', ag2Id, () => db.query('select * from public.notification_logs where appointment_id = $1', [appt2Id]));
+    const logAdm = await asRole(db, 'authenticated', admId, () => db.query('select * from public.notification_logs where appointment_id = $1', [appt2Id]));
+    assert.equal(logCust.rows.length, 1);
+    assert.equal(logAg1.rows.length, 1);
+    assert.equal(logAg2.rows.length, 0);
+    assert.equal(logAdm.rows.length, 1);
+
+    // Blueprint storage RLS: customer cannot upload, agent can upload, anon can read
+    await assert.rejects(
+      asRole(db, 'authenticated', custId, () => db.query("insert into storage.objects (bucket_id, name) values ('property-blueprints', 'property-1/hack.pdf')"))
+    );
+    await asRole(db, 'authenticated', ag1Id, () => db.query("insert into storage.objects (bucket_id, name) values ('property-blueprints', 'property-1/plan.pdf')"));
+    const anonObj = await asRole(db, 'anon', null, () => db.query("select name from storage.objects where bucket_id = 'property-blueprints'"));
+    assert.equal(anonObj.rows.length, 1);
   } finally {
     await db.close();
   }
