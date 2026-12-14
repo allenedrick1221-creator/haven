@@ -2,7 +2,21 @@
 const root = document.getElementById('root');
 const fragment = Symbol('fragment');
 let frames = new Map(), active = null, pending = false;
-let route = 'landing', user = '', currentUser = null, rbacNotice = '', authBooting = true;
+const LOGIN_ROLES = { login: 'customer', 'agent-login': 'agent', 'admin-login': 'admin' };
+const ROLE_LABELS = { customer: 'Customer', agent: 'Agent', admin: 'Admin' };
+function isLoginRoute(r) { return Object.prototype.hasOwnProperty.call(LOGIN_ROLES, r); }
+function routeForRole(role) { return role === 'agent' ? 'catalog' : role === 'admin' ? 'admin' : 'flow'; }
+function initialRoute() {
+  const portal = new URLSearchParams(window.location.search).get('portal');
+  return portal === 'agent' ? 'agent-login' : portal === 'admin' ? 'admin-login' : portal === 'customer' ? 'login' : 'landing';
+}
+function syncPortalUrl(r) {
+  const url = new URL(window.location.href);
+  if (isLoginRoute(r)) url.searchParams.set('portal', LOGIN_ROLES[r]);
+  else url.searchParams.delete('portal');
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+}
+let route = initialRoute(), user = '', currentUser = null, rbacNotice = '', authBooting = true, authRevision = 0;
 
 const SAMPLE_PROPERTIES_SEED = [
   { title: "The Meridian Penthouse", address: "88 Skyline Blvd, Unit PH4, Bonifacio Global City, Taguig", price: "₱272,600,000", price_raw: 272600000, beds: 4, baths: 4, sqft: 3800, type: "Penthouse", status: "Available", img: "https://images.unsplash.com/photo-1628744876497-eb30460be9f6?w=800&h=550&fit=crop&auto=format", agent_name: "Victoria Ashworth", description: "A breathtaking full-floor penthouse crowning BGC's most coveted address. Featuring 12-ft ceilings, wraparound terraces with panoramic city views, and a chef's kitchen finished in Calacatta marble.", amenities: ["Rooftop Pool", "Concierge 24/7", "Private Elevator", "Wine Cellar", "Gym", "Valet Parking"], year_built: 2022, parking: 2 },
@@ -127,7 +141,8 @@ const HAVEN_API = {
       const fallbackName = u.user_metadata?.full_name || u.email?.split('@')[0] || 'User';
       return { id: u.id, email: u.email || '', name: fallbackName, role: 'customer' };
     }
-    return { id: data.id, email: data.email, name: data.full_name, role: data.role === 'agent' ? 'agent' : 'customer' };
+    if (!['customer', 'agent', 'admin'].includes(data.role)) throw new Error('Unrecognized account role.');
+    return { id: data.id, email: data.email, name: data.full_name, role: data.role };
   },
   async fetchProperties() {
     await HAVEN_API.expireOverdue();
@@ -343,15 +358,16 @@ function navigate(r, opts = {}) {
     const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
     if (client && client.auth) client.auth.signOut().catch(() => {});
   }
-  if ((r === 'flow' || r === 'catalog') && !currentUser) {
-    r = 'login';
-  } else if (r === 'catalog' && currentUser?.role !== 'agent') {
-    rbacNotice = 'Agent access required for the Agent Brokerage Portal.';
-    r = 'flow';
+  const required = { flow: 'customer', catalog: 'agent', admin: 'admin' }[r];
+  if (required && !currentUser) {
+    r = required === 'agent' ? 'agent-login' : required === 'admin' ? 'admin-login' : 'login';
+  } else if (required && currentUser?.role !== required) {
+    r = routeForRole(currentUser.role);
   } else if (!opts.keepNotice) {
     rbacNotice = '';
   }
   route = r;
+  syncPortalUrl(route);
   for (const f of frames.values()) f.cleanups.forEach(c => typeof c === 'function' && c());
   frames.clear();
   render();
@@ -369,17 +385,19 @@ function render() {
   const logout = () => navigate('landing', { signOut: true });
   const handleAuth = (authUser) => {
     currentUser = authUser; user = authUser.name; rbacNotice = '';
-    navigate(authUser.role === 'agent' ? 'catalog' : 'flow');
+    navigate(routeForRole(authUser.role));
   };
   let view;
-  if (route === 'login') {
-    view = element(LoginPage, { onLogin: handleAuth, onBackPublic: () => navigate('landing') });
+  if (isLoginRoute(route)) {
+    view = element(LoginPage, { loginRole: LOGIN_ROLES[route], onLogin: handleAuth, onSelectRole: (role) => navigate(role === 'agent' ? 'agent-login' : role === 'admin' ? 'admin-login' : 'login'), onBackPublic: () => navigate('landing') });
+  } else if (route === 'admin' && currentUser?.role === 'admin') {
+    view = element(AdminPortal, { currentUser, onLogout: logout, onOpenPublic: () => navigate('landing') });
   } else if (route === 'catalog' && currentUser?.role === 'agent') {
     view = element(CatalogPage, { agentName: user, currentUser, onLogout: logout, onOpenPublic: () => navigate('landing') });
-  } else if (route === 'flow' && currentUser) {
+  } else if (route === 'flow' && currentUser?.role === 'customer') {
     view = element(CustomerFlow, { agentName: user, currentUser, rbacNotice, onDismissNotice: () => { rbacNotice = ''; render(); }, onLogout: logout, onOpenPublic: () => navigate('landing') });
   } else {
-    view = element(LandingPage, { currentUser, onSignIn: () => navigate('login'), onOpenPortal: () => navigate(currentUser?.role === 'agent' ? 'catalog' : 'flow'), onLogout: logout });
+    view = element(LandingPage, { currentUser, onSignIn: () => navigate('login'), onAgentSignIn: () => navigate('agent-login'), onAdminSignIn: () => navigate('admin-login'), onOpenPortal: () => navigate(routeForRole(currentUser?.role)), onLogout: logout });
   }
   root.replaceChildren(build(view, 'root'));
   for (const [k, f] of frames) if (!f.seen) { f.cleanups.forEach(c => typeof c === 'function' && c()); frames.delete(k); }
@@ -495,7 +513,7 @@ function MessagingPanel({ inquiry, currentUser }) {
 }
 
 // ─── Public Landing Page ──────────────────────────────────────────────────────
-function LandingPage({ currentUser, onSignIn, onOpenPortal, onLogout }) {
+function LandingPage({ currentUser, onSignIn, onAgentSignIn, onAdminSignIn, onOpenPortal, onLogout }) {
   const [properties, setProperties] = useState([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
@@ -522,13 +540,16 @@ function LandingPage({ currentUser, onSignIn, onOpenPortal, onLogout }) {
   });
 
   return element("div", { className: "min-h-screen flex flex-col", style: { background: "#0a0a0a" } },
-    element("header", { className: "sticky top-0 z-30 border-b px-6 py-4 flex items-center justify-between", style: { background: "rgba(10,10,10,0.92)", backdropFilter: "blur(8px)", borderColor: "#2a2418" } },
+    element("header", { className: "sticky top-0 z-30 border-b px-6 py-4 flex flex-wrap gap-3 items-center justify-between", style: { background: "rgba(10,10,10,0.92)", backdropFilter: "blur(8px)", borderColor: "#2a2418" } },
       element(BrandMark, { subtitle: "Private Brokerage" }),
-      element("div", { className: "flex items-center gap-3" },
+      element("div", { className: "flex flex-wrap items-center gap-2" },
         currentUser ? element(fragment, null,
-          element("button", { type: "button", onClick: onOpenPortal, className: "px-4 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, currentUser.role === "agent" ? "Agent Portal" : "My Dashboard"),
+          element("button", { type: "button", onClick: onOpenPortal, className: "px-4 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, currentUser.role === "agent" ? "Agent Portal" : currentUser.role === "admin" ? "Admin Portal" : "My Dashboard"),
           element("button", { type: "button", onClick: onLogout, className: "px-3 py-2 rounded text-xs border", style: { borderColor: "#2a2418", color: "#7a6e58" } }, "Sign Out"))
-        : element("button", { type: "button", onClick: onSignIn, className: "px-4 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Sign In / Register"))),
+        : element(fragment, null,
+          element("button", { type: "button", onClick: onSignIn, className: "px-4 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Customer Login"),
+          element("button", { type: "button", onClick: onAgentSignIn, className: "px-3 py-2 rounded text-xs font-semibold border", style: { borderColor: "#c9a96e", color: "#f0e6c8", background: "#111111" } }, "Agent Login"),
+          element("button", { type: "button", onClick: onAdminSignIn, className: "px-3 py-2 rounded text-xs font-semibold border", style: { borderColor: "#c9a96e", color: "#f0e6c8", background: "#111111" } }, "Admin Login")))),
 
     // Hero
     element("section", { className: "relative overflow-hidden border-b", style: { borderColor: "#2a2418" } },
@@ -539,7 +560,7 @@ function LandingPage({ currentUser, onSignIn, onOpenPortal, onLogout }) {
           element("p", { className: "text-sm leading-relaxed mb-8", style: { color: "#a09080", maxWidth: 480 } }, "Browse verified penthouses, private villas, and heritage townhouses across Bonifacio Global City, Makati, and Manila Bay. Schedule private viewings, hold residences for 48 hours, and track verified transactions in real time."),
           element("div", { className: "flex flex-wrap gap-3 mb-8" },
             element("a", { href: "#portfolio", className: "px-6 py-3 rounded text-sm font-semibold", style: { background: "#c9a96e", color: "#0a0a0a", textDecoration: "none" } }, "Explore Portfolio"),
-            element("button", { type: "button", onClick: currentUser ? onOpenPortal : onSignIn, className: "px-6 py-3 rounded text-sm font-semibold border", style: { borderColor: "#c9a96e", color: "#c9a96e", background: "transparent" } }, currentUser ? "Open Dashboard" : "Client & Agent Portal")),
+            element("button", { type: "button", onClick: currentUser ? onOpenPortal : onSignIn, className: "px-6 py-3 rounded text-sm font-semibold border", style: { borderColor: "#c9a96e", color: "#c9a96e", background: "transparent" } }, currentUser ? "Open Dashboard" : "Customer Portal")),
           element("div", { className: "grid grid-cols-3 gap-4 pt-6 border-t", style: { borderColor: "#2a2418" } },
             [
               { val: loading ? "—" : String(availableCount), lbl: "Available Now" },
@@ -593,7 +614,7 @@ function LandingPage({ currentUser, onSignIn, onOpenPortal, onLogout }) {
 
     selected && element(PropertyModal, {
       property: selected,
-      mode: currentUser ? (currentUser.role === 'agent' ? 'agent' : 'customer') : 'public',
+      mode: currentUser ? (currentUser.role === 'customer' ? 'customer' : 'agent') : 'public',
       onClose: () => setSelected(null),
       onRequireAuth: () => { setSelected(null); onSignIn(); },
       onProceedPortal: () => { setSelected(null); onOpenPortal(); }
@@ -688,7 +709,9 @@ const LoginPage = (() => {
           element("button", { type: "submit", disabled: loading, className: "w-full py-2.5 rounded text-sm font-semibold mt-1", style: { background: "#c9a96e", color: "#0a0a0a" } }, loading ? "Creating account\u2026" : "Register & Sign In"))));
   }
 
-  function LoginPage({ onLogin, onBackPublic }) {
+  function LoginPage({ loginRole, onLogin, onSelectRole, onBackPublic }) {
+    const roleLabel = ROLE_LABELS[loginRole];
+    const isCustomer = loginRole === 'customer';
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
     const [showPass, setShowPass] = useState(false);
@@ -736,18 +759,30 @@ const LoginPage = (() => {
       if (!cleanEmail || !password) { setError("Please enter your email and password."); return; }
       if (!isValidEmail(cleanEmail)) { setError("Please enter a valid email address."); return; }
       if (password.length < 6) { setError("Password must be at least 6 characters."); return; }
+      if (loading) return;
       setLoading(true);
+      const attemptedRoute = route;
       try {
-        const { data, error: authErr } = await reqClient().auth.signInWithPassword({ email: cleanEmail, password });
+        const client = reqClient();
+        const { data, error: authErr } = await client.auth.signInWithPassword({ email: cleanEmail, password });
         if (authErr || !data?.user) { setLoading(false); setError(authErr?.message || "Invalid email or password."); return; }
         const profile = await HAVEN_API.getProfileForUser(data.user);
+        if (route !== attemptedRoute || profile.role !== loginRole) {
+          await client.auth.signOut();
+          setLoading(false);
+          if (route === attemptedRoute) setError("This account is not authorized for the " + roleLabel + " portal. Use your assigned portal or contact the administrator.");
+          return;
+        }
         setLoading(false); onLogin(profile);
-      } catch (ex) { setLoading(false); setError(ex.message || "Authentication failed."); }
+      } catch (ex) {
+        try { await reqClient().auth.signOut(); } catch {}
+        setLoading(false); setError(ex.message || "Authentication failed.");
+      }
     }
 
     return element(fragment, null,
       showForgot && element(ForgotPasswordModal, { onClose: () => setShowForgot(false) }),
-      showRegister && element(RegisterModal, { onSuccess: (u) => { setShowRegister(false); onLogin(u); }, onClose: () => setShowRegister(false) }),
+      isCustomer && showRegister && element(RegisterModal, { onSuccess: (u) => { setShowRegister(false); if (u.role === 'customer') onLogin(u); else { reqClient().auth.signOut().catch(() => {}); setError("This account is not a customer account."); } }, onClose: () => setShowRegister(false) }),
       element("div", { className: "min-h-screen flex" },
         element("div", { className: "hidden lg:flex flex-col justify-between w-[52%] relative overflow-hidden", style: { background: "#0a0a0a" } },
           HERO_SLIDES.map((s, i) => element("img", { key: s.img, src: s.img, alt: s.title, className: "absolute inset-0 w-full h-full object-cover transition-opacity duration-1000", style: { opacity: i === slideIdx ? 0.45 : 0 } })),
@@ -766,13 +801,15 @@ const LoginPage = (() => {
             element("div", { className: "flex items-center justify-between mb-8 lg:hidden" },
               element(BrandMark),
               element("button", { type: "button", onClick: onBackPublic, className: "text-xs", style: { color: "#c9a96e" } }, "\u2190 Showcase")),
-            element("p", { className: "text-xs font-medium tracking-widest uppercase mb-2", style: { color: "#c9a96e" } }, "HAVEN Portal"),
-            element("h1", { style: { fontFamily: "'DM Serif Display', serif", color: "#f0e6c8", fontSize: 28, fontWeight: 300 } }, "Welcome back"),
-            element("p", { className: "text-sm mb-8 mt-1", style: { color: "#7a6e58" } }, "Sign in with your verified HAVEN account"),
-            element("div", { className: "flex gap-3 mb-6" },
+            element("p", { className: "text-xs font-medium tracking-widest uppercase mb-2", style: { color: "#c9a96e" } }, "HAVEN " + roleLabel + " Portal"),
+            element("h1", { style: { fontFamily: "'DM Serif Display', serif", color: "#f0e6c8", fontSize: 28, fontWeight: 300 } }, roleLabel + " Login"),
+            element("p", { className: "text-sm mb-5 mt-1", style: { color: "#a09080" } }, isCustomer ? "Sign in to browse, reserve and track properties." : "Restricted access. Sign in with your assigned " + roleLabel.toLowerCase() + " account."),
+            element("div", { className: "flex flex-wrap gap-2 mb-6", "aria-label": "Select login portal" },
+              Object.entries(ROLE_LABELS).map(([role, label]) => element("button", { key: role, type: "button", disabled: loading, "aria-pressed": role === loginRole ? "true" : "false", onClick: () => { if (role !== loginRole) onSelectRole(role); }, className: "px-3 py-2 rounded text-xs font-semibold border", style: { borderColor: "#c9a96e", color: role === loginRole ? "#0a0a0a" : "#f0e6c8", background: role === loginRole ? "#c9a96e" : "#111111" } }, label))),
+            isCustomer && element("div", { className: "flex gap-3 mb-6" },
               element("button", { type: "button", onClick: () => handleOAuth("google"), className: "flex-1 flex items-center justify-center gap-2 py-2.5 rounded text-sm font-medium border", style: { borderColor: "#2a2418", color: "#f0e6c8", background: "#111111" } }, "Google"),
               element("button", { type: "button", onClick: () => handleOAuth("linkedin_oidc"), className: "flex-1 flex items-center justify-center gap-2 py-2.5 rounded text-sm font-medium border", style: { borderColor: "#2a2418", color: "#f0e6c8", background: "#111111" } }, "LinkedIn")),
-            element("div", { className: "flex items-center gap-3 mb-6" },
+            isCustomer && element("div", { className: "flex items-center gap-3 mb-6" },
               element("div", { className: "flex-1 h-px", style: { background: "#2a2418" } }),
               element("span", { className: "text-xs", style: { color: "#5a5248" } }, "or continue with email"),
               element("div", { className: "flex-1 h-px", style: { background: "#2a2418" } })),
@@ -788,10 +825,10 @@ const LoginPage = (() => {
                   element("input", { type: showPass ? "text" : "password", value: password, onChange: (e) => setPassword(e.target.value), placeholder: "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022", className: "w-full px-4 py-3 rounded text-sm outline-none border pr-14", style: { borderColor: "#2a2418", background: "#111111", color: "#f0e6c8" } }),
                   element("button", { type: "button", onClick: () => setShowPass(!showPass), className: "absolute right-3 top-1/2 -translate-y-1/2 text-xs", style: { color: "#7a6e58" } }, showPass ? "Hide" : "Show"))),
               error && element("p", { className: "text-xs px-3 py-2 rounded", style: { color: "#f87171", background: "#1a0a0a", border: "1px solid #3a1515" } }, error),
-              element("button", { type: "submit", disabled: loading, className: "w-full py-3 rounded text-sm font-semibold mt-1", style: { background: loading ? "#a08050" : "#c9a96e", color: "#0a0a0a" } }, loading ? "Signing in\u2026" : "Sign in to portal")),
-            element("p", { className: "text-xs text-center mt-6", style: { color: "#5a5248" } },
+              element("button", { type: "submit", disabled: loading, className: "w-full py-3 rounded text-sm font-semibold mt-1", style: { background: loading ? "#a08050" : "#c9a96e", color: "#0a0a0a" } }, loading ? "Signing in\u2026" : "Sign in to " + roleLabel + " portal")),
+            isCustomer ? element("p", { className: "text-xs text-center mt-6", style: { color: "#a09080" } },
               "New to HAVEN? ",
-              element("button", { type: "button", onClick: () => setShowRegister(true), className: "hover:underline", style: { color: "#c9a96e" } }, "Create an account / Request access"))))));
+              element("button", { type: "button", onClick: () => setShowRegister(true), className: "hover:underline", style: { color: "#c9a96e" } }, "Create an account")) : element("p", { className: "text-xs text-center mt-6", style: { color: "#a09080" } }, "Staff accounts must be provisioned by an authorized administrator.")))));
   }
   return LoginPage;
 })();
@@ -1705,6 +1742,21 @@ function RevenueComputation({ property, paymentData, modeData, reservationData, 
     element("button", { type: "button", onClick: onReset, className: "px-6 py-3 rounded text-sm font-semibold border", style: { borderColor: "#2a2418", color: "#c9a96e" } }, "\u2190 Browse More Properties"));
 }
 
+function AdminPortal({ currentUser, onLogout, onOpenPublic }) {
+  return element("div", { className: "min-h-screen", style: { background: "#0a0a0a", color: "#f0e6c8" } },
+    element("header", { className: "flex flex-wrap gap-3 items-center justify-between px-6 py-4 border-b", style: { borderColor: "#2a2418", background: "#111111" } },
+      element(BrandMark, { subtitle: "Admin Portal" }),
+      element("div", { className: "flex flex-wrap gap-2" },
+        element("button", { type: "button", onClick: onOpenPublic, className: "px-3 py-2 rounded text-xs border", style: { borderColor: "#c9a96e", color: "#c9a96e" } }, "Public Showcase"),
+        element("button", { type: "button", onClick: onLogout, className: "px-3 py-2 rounded text-xs font-semibold", style: { background: "#c9a96e", color: "#0a0a0a" } }, "Sign Out"))),
+    element("main", { className: "max-w-5xl mx-auto px-6 py-12" },
+      element("h1", { className: "text-2xl mb-3", style: { color: "#c9a96e", fontFamily: "'DM Serif Display', serif" } }, "Administrator Portal"),
+      element("div", { className: "p-6 rounded-lg border", style: { background: "#111111", borderColor: "#2a2418" } },
+        element("p", { className: "text-sm mb-2" }, "Signed in as " + currentUser.name),
+        element("p", { className: "text-xs mb-4", style: { color: "#a09080" } }, currentUser.email),
+        element("p", { className: "text-sm", style: { color: "#a09080" } }, "Administrator access is authenticated. Administrative management modules require separately configured database permissions."))));
+}
+
 // ─── Auth Bootstrap ───────────────────────────────────────────────────────────
 (async function initHavenAuth() {
   const client = window.getHavenSupabaseClient && window.getHavenSupabaseClient();
@@ -1714,31 +1766,49 @@ function RevenueComputation({ property, paymentData, modeData, reservationData, 
     const session = data && data.session;
     if (session && session.user) {
       const profile = await HAVEN_API.getProfileForUser(session.user);
-      currentUser = profile;
-      user = profile.name;
-      route = profile.role === 'agent' ? 'catalog' : 'flow';
+      const selectedRole = LOGIN_ROLES[route];
+      if (selectedRole && profile.role !== selectedRole) {
+        await client.auth.signOut();
+      } else {
+        currentUser = profile;
+        user = profile.name;
+        route = routeForRole(profile.role);
+        syncPortalUrl(route);
+      }
     }
   } catch {
-    currentUser = null; user = ''; route = 'landing';
+    currentUser = null; user = '';
+    if (!isLoginRoute(route)) route = 'landing';
   } finally {
     authBooting = false;
     render();
   }
-  client.auth.onAuthStateChange(async (event, session) => {
+  client.auth.onAuthStateChange((event, session) => {
+    const revision = ++authRevision;
     if (event === 'SIGNED_OUT' || !session || !session.user) {
       currentUser = null; user = '';
-      if (route === 'flow' || route === 'catalog') route = 'landing';
-      for (const f of frames.values()) f.cleanups.forEach(c => typeof c === 'function' && c());
-      frames.clear(); render();
+      if (route === 'flow' || route === 'catalog' || route === 'admin') {
+        navigate('landing');
+      } else {
+        render();
+      }
       return;
     }
+    // The login form validates the assigned database role before opening a portal.
+    if (isLoginRoute(route)) return;
     if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
-      try {
-        const profile = await HAVEN_API.getProfileForUser(session.user);
-        currentUser = profile; user = profile.name;
-        if (route === 'login' || route === 'landing') route = profile.role === 'agent' ? 'catalog' : 'flow';
-        render();
-      } catch {}
+      setTimeout(async () => {
+        try {
+          const profile = await HAVEN_API.getProfileForUser(session.user);
+          if (revision !== authRevision || isLoginRoute(route)) return;
+          currentUser = profile; user = profile.name;
+          if (route === 'landing' || route === 'flow' || route === 'catalog' || route === 'admin') {
+            const target = routeForRole(profile.role);
+            if (route !== target) { navigate(target); return; }
+          }
+          render();
+        } catch {}
+      }, 0);
     }
   });
 })();
